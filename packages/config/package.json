@@ -1,0 +1,19 @@
+{
+  "name": "@mirro/config",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tsconfig/node.json": "./tsconfig/node.json",
+    "./tsconfig/react.json": "./tsconfig/react.json",
+    "./eslint/base": "./eslint/base.mjs",
+    "./prettier": "./prettier/index.json"
+  },
+  "scripts": {
+    "build": "echo \"@mirro/config requires no build step\"",
+    "lint": "echo \"@mirro/config lint skipped\"",
+    "typecheck": "echo \"@mirro/config typecheck skipped\"",
+    "test": "echo \"@mirro/config has no tests\"",
+    "clean": "echo \"@mirro/config nothing to clean\""
+  }
+}
