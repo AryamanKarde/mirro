@@ -4,14 +4,14 @@
   "private": true,
   "type": "module",
   "packageManager": "npm@11.19.0",
-  "engines": {
-    "node": ">=22.12.0",
-    "npm": ">=10.0.0"
-  },
   "workspaces": [
     "apps/*",
     "packages/*"
   ],
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
@@ -21,22 +21,23 @@
     "clean": "turbo run clean",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "db:generate": "npm run db:generate --workspace=@mirro/database",
-    "db:validate": "npm run db:validate --workspace=@mirro/database",
-    "db:migrate:dev": "npm run db:migrate:dev --workspace=@mirro/database",
-    "db:push": "npm run db:push --workspace=@mirro/database",
+    "db:generate": "npm run generate --workspace=@mirro/database",
+    "db:validate": "npm run validate --workspace=@mirro/database",
+    "db:push": "npm run push --workspace=@mirro/database",
+    "db:migrate": "npm run migrate --workspace=@mirro/database",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.4",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
-    "eslint": "^9.39.5",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17.15.1",
     "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
     "turbo": "^2.11.17",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.77.0",

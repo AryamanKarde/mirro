@@ -1,0 +1,30 @@
+{
+  "name": "@mirro/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run --passWithNoTests",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@mirro/auth": "*",
+    "@mirro/crdt": "*",
+    "@mirro/database": "*",
+    "@mirro/permissions": "*",
+    "@mirro/shared": "*",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@mirro/config": "*",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "@mirro/realtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run --passWithNoTests",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@hocuspocus/server": "^4.11.0",
+    "@mirro/auth": "*",
+    "@mirro/crdt": "*",
+    "@mirro/permissions": "*",
+    "@mirro/shared": "*",
+    "dotenv": "^18.0.10",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@mirro/config": "*"
+  }
+}
