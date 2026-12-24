@@ -1,95 +1,104 @@
-import { DEFAULT_VIEWPORT } from "@mirro/canvas-engine";
-import { BOARD_DOC_KEYS } from "@mirro/crdt";
-import { BOARD_ROLES } from "@mirro/shared";
-import { Card, StatusBadge } from "@mirro/ui";
-import { useEffect, useState } from "react";
-
-type ApiStatus = "checking" | "online" | "offline";
-
-const apiUrl = import.meta.env.VITE_API_URL ?? "http://localhost:4000";
-const realtimeUrl = import.meta.env.VITE_REALTIME_URL ?? "ws://localhost:4001";
+import { createInMemoryBoardStore } from "@mirro/canvas-engine";
+import type { GridMode, Point } from "@mirro/canvas-engine";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { BoardViewportHandle, ToolMode } from "./canvas/canvas-adapter.js";
+import { cycleGridMode, isEditableElement, resolveShortcutAction } from "./canvas/interactions.js";
+import { ReactFlowBoard } from "./canvas/react-flow/ReactFlowBoard.js";
+import { SAMPLE_BOARD_OBJECTS } from "./canvas/sample-board.js";
+import { CanvasToolbar } from "./components/CanvasToolbar.js";
 
 export function App() {
-  const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
+  const store = useMemo(
+    () =>
+      createInMemoryBoardStore({
+        meta: {
+          id: "mirro-foundation-board",
+          title: "Untitled board",
+        },
+        initialObjects: SAMPLE_BOARD_OBJECTS,
+      }),
+    [],
+  );
 
-  useEffect(() => {
-    const controller = new AbortController();
+  const viewportRef = useRef<BoardViewportHandle | null>(null);
+  const [toolMode, setToolMode] = useState<ToolMode>("select");
+  const [gridMode, setGridMode] = useState<GridMode>("dots");
+  const [zoom, setZoom] = useState(1);
+  const [cursorWorld, setCursorWorld] = useState<Point | null>(null);
 
-    fetch(`${apiUrl}/health`, { signal: controller.signal })
-      .then((res) => setApiStatus(res.ok ? "online" : "offline"))
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setApiStatus("offline");
-        }
-      });
-
-    return () => controller.abort();
+  const handleZoomIn = useCallback(() => viewportRef.current?.zoomIn(), []);
+  const handleZoomOut = useCallback(() => viewportRef.current?.zoomOut(), []);
+  const handleZoomReset = useCallback(() => viewportRef.current?.resetViewport(), []);
+  const handleFitToContent = useCallback(() => viewportRef.current?.fitToContent(), []);
+  const handleCycleGridMode = useCallback(() => {
+    setGridMode((current) => cycleGridMode(current));
   }, []);
 
-  const badgeTone =
-    apiStatus === "online" ? "success" : apiStatus === "offline" ? "warning" : "neutral";
-  const badgeLabel =
-    apiStatus === "online"
-      ? "API online"
-      : apiStatus === "offline"
-        ? "API unreachable"
-        : "Checking API...";
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const action = resolveShortcutAction({
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        targetIsEditable: isEditableElement(event.target),
+      });
+
+      if (!action) {
+        return;
+      }
+
+      event.preventDefault();
+      switch (action) {
+        case "tool_select":
+          setToolMode("select");
+          break;
+        case "tool_hand":
+          setToolMode("hand");
+          break;
+        case "zoom_in":
+          handleZoomIn();
+          break;
+        case "zoom_out":
+          handleZoomOut();
+          break;
+        case "reset_viewport":
+          handleZoomReset();
+          break;
+        case "fit_to_content":
+          handleFitToContent();
+          break;
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleFitToContent, handleZoomIn, handleZoomOut, handleZoomReset]);
 
   return (
-    <main
-      style={{
-        maxWidth: "880px",
-        margin: "0 auto",
-        padding: "56px 24px",
-      }}
-    >
-      <header style={{ marginBottom: "32px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "10px" }}>
-          <h1 style={{ margin: 0, fontSize: "32px", letterSpacing: "-0.02em" }}>Mirro</h1>
-          <StatusBadge label="Scaffold" tone="neutral" />
-          <StatusBadge label={badgeLabel} tone={badgeTone} />
-        </div>
-        <p style={{ margin: 0, color: "#475569", fontSize: "16px", lineHeight: 1.6 }}>
-          Real-time collaborative infinite whiteboard monorepo foundation. Product features are not
-          implemented yet.
-        </p>
-      </header>
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-          gap: "16px",
-        }}
-      >
-        <Card title="Service Endpoints">
-          <p style={{ margin: "0 0 8px" }}>
-            API: <code>{apiUrl}</code>
-          </p>
-          <p style={{ margin: 0 }}>
-            Realtime: <code>{realtimeUrl}</code>
-          </p>
-        </Card>
-
-        <Card title="Shared Packages Linked">
-          <p style={{ margin: "0 0 8px" }}>
-            Roles: <code>{BOARD_ROLES.join(", ")}</code>
-          </p>
-          <p style={{ margin: "0 0 8px" }}>
-            CRDT roots: <code>{Object.values(BOARD_DOC_KEYS).join(", ")}</code>
-          </p>
-          <p style={{ margin: 0 }}>
-            Default zoom: <code>{DEFAULT_VIEWPORT.zoom}x</code>
-          </p>
-        </Card>
-
-        <Card title="Next Milestones">
-          <p style={{ margin: 0 }}>
-            Authentication, server-side RBAC enforcement, Yjs persistence, infinite canvas
-            interactions, and asynchronous AI jobs will build on top of this foundation.
-          </p>
-        </Card>
-      </div>
+    <main className="whiteboard-shell">
+      <ReactFlowBoard
+        store={store}
+        toolMode={toolMode}
+        gridMode={gridMode}
+        viewportRef={viewportRef}
+        onZoomChange={setZoom}
+        onCursorWorldChange={setCursorWorld}
+      />
+      <CanvasToolbar
+        boardTitle={store.getBoardMeta().title}
+        toolMode={toolMode}
+        gridMode={gridMode}
+        zoom={zoom}
+        cursorWorld={cursorWorld}
+        onToolModeChange={setToolMode}
+        onCycleGridMode={handleCycleGridMode}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onZoomReset={handleZoomReset}
+        onFitToContent={handleFitToContent}
+      />
     </main>
   );
 }
