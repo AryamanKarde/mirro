@@ -1,57 +1,30 @@
-import type { BaseBoardObject } from "@mirro/shared";
-import type { Point, Rect } from "./geometry.js";
+import type {
+  BoardMeta,
+  BoardObject,
+  ConnectorObject,
+  FrameObject,
+  ShapeObject,
+  StickyNoteObject,
+  TextObject,
+} from "@mirro/shared";
+import type { Rect } from "./geometry.js";
 
-export type { BaseBoardObject, BoardObjectType } from "@mirro/shared";
-
-export type ShapeKind = "rectangle" | "rounded_rectangle" | "ellipse" | "diamond";
-export type TextAlign = "left" | "center" | "right";
-
-export interface StickyNoteObject extends BaseBoardObject {
-  type: "sticky_note";
-  text: string;
-  backgroundColor: string;
-  textColor: string;
-  rotation?: number;
-}
-
-export interface ShapeObject extends BaseBoardObject {
-  type: "shape";
-  shapeKind: ShapeKind;
-  fillColor: string;
-  strokeColor: string;
-  strokeWidth: number;
-  text?: string;
-  textColor?: string;
-}
-
-export interface TextObject extends BaseBoardObject {
-  type: "text";
-  text: string;
-  fontSize: number;
-  color: string;
-  align: TextAlign;
-}
-
-export interface ConnectorObject extends BaseBoardObject {
-  type: "connector";
-  start: Point;
-  end: Point;
-  strokeColor: string;
-  strokeWidth: number;
-  arrowEnd?: boolean;
-  sourceId?: string;
-  targetId?: string;
-}
-
-export interface FrameObject extends BaseBoardObject {
-  type: "frame";
-  title: string;
-  backgroundColor: string;
-  borderColor: string;
-}
-
-export type BoardObject =
-  StickyNoteObject | ShapeObject | TextObject | ConnectorObject | FrameObject;
+export type {
+  BaseBoardObject,
+  BoardMeta,
+  BoardObject,
+  BoardObjectType,
+  ConnectorArrowStyle,
+  ConnectorLineStyle,
+  ConnectorObject,
+  FrameObject,
+  SerializedBoard,
+  ShapeKind,
+  ShapeObject,
+  StickyNoteObject,
+  TextAlign,
+  TextObject,
+} from "@mirro/shared";
 
 export type BoardObjectPatchFor<T extends BoardObject> = Partial<Omit<T, "id" | "type">>;
 
@@ -61,13 +34,6 @@ export type BoardObjectPatch =
   | BoardObjectPatchFor<TextObject>
   | BoardObjectPatchFor<ConnectorObject>
   | BoardObjectPatchFor<FrameObject>;
-
-export interface BoardMeta {
-  id: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-}
 
 export interface BoardSnapshot {
   readonly meta: BoardMeta;

@@ -1,16 +1,23 @@
 import type { GridMode, Point } from "@mirro/canvas-engine";
 import type { ToolMode } from "../canvas/canvas-adapter.js";
 import {
+  ConnectorIcon,
   CursorIcon,
+  EllipseIcon,
   FitContentIcon,
+  FrameIcon,
   GridDotsIcon,
   GridLinesIcon,
   GridOffIcon,
   HandIcon,
+  RectangleIcon,
   ResetViewIcon,
+  StickyNoteIcon,
+  TextIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from "./Icons.js";
+import { TooltipButton } from "./TooltipButton.js";
 
 export interface CanvasToolbarProps {
   boardTitle: string;
@@ -27,9 +34,9 @@ export interface CanvasToolbarProps {
 }
 
 const GRID_LABELS: Record<GridMode, string> = {
-  dots: "Dot grid (click to switch to lines)",
-  lines: "Line grid (click to hide grid)",
-  none: "Grid hidden (click to show dots)",
+  dots: "Dot grid (switch to lines)",
+  lines: "Line grid (hide grid)",
+  none: "Grid hidden (show dots)",
 };
 
 export function CanvasToolbar({
@@ -57,27 +64,90 @@ export function CanvasToolbar({
         <span className="local-badge">Local</span>
       </header>
 
-      <nav className="hud-panel hud-tool-rail" aria-label="Navigation tools">
-        <button
-          type="button"
-          className={`tool-button ${toolMode === "select" ? "is-active" : ""}`}
-          aria-label="Select mode (V)"
+      <nav className="hud-panel hud-tool-rail" aria-label="Whiteboard tools">
+        <TooltipButton
+          label="Select"
+          shortcut={["V"]}
+          placement="right"
+          className={toolMode === "select" ? "is-active" : ""}
           aria-pressed={toolMode === "select"}
-          title="Select (V)"
           onClick={() => onToolModeChange("select")}
         >
           <CursorIcon />
-        </button>
-        <button
-          type="button"
-          className={`tool-button ${toolMode === "hand" ? "is-active" : ""}`}
-          aria-label="Pan hand tool (H)"
+        </TooltipButton>
+        <TooltipButton
+          label="Hand / Pan"
+          shortcut={["H"]}
+          placement="right"
+          className={toolMode === "hand" ? "is-active" : ""}
           aria-pressed={toolMode === "hand"}
-          title="Hand / Pan (H or hold Space)"
           onClick={() => onToolModeChange("hand")}
         >
           <HandIcon />
-        </button>
+        </TooltipButton>
+
+        <span className="toolbar-rail-divider" aria-hidden="true" />
+
+        <TooltipButton
+          label="Sticky note"
+          shortcut={["N"]}
+          placement="right"
+          className={toolMode === "sticky_note" ? "is-active" : ""}
+          aria-pressed={toolMode === "sticky_note"}
+          onClick={() => onToolModeChange("sticky_note")}
+        >
+          <StickyNoteIcon />
+        </TooltipButton>
+        <TooltipButton
+          label="Rectangle"
+          shortcut={["R"]}
+          placement="right"
+          className={toolMode === "rectangle" ? "is-active" : ""}
+          aria-pressed={toolMode === "rectangle"}
+          onClick={() => onToolModeChange("rectangle")}
+        >
+          <RectangleIcon />
+        </TooltipButton>
+        <TooltipButton
+          label="Ellipse"
+          shortcut={["O"]}
+          placement="right"
+          className={toolMode === "ellipse" ? "is-active" : ""}
+          aria-pressed={toolMode === "ellipse"}
+          onClick={() => onToolModeChange("ellipse")}
+        >
+          <EllipseIcon />
+        </TooltipButton>
+        <TooltipButton
+          label="Text"
+          shortcut={["T"]}
+          placement="right"
+          className={toolMode === "text" ? "is-active" : ""}
+          aria-pressed={toolMode === "text"}
+          onClick={() => onToolModeChange("text")}
+        >
+          <TextIcon />
+        </TooltipButton>
+        <TooltipButton
+          label="Connector"
+          shortcut={["L"]}
+          placement="right"
+          className={toolMode === "connector" ? "is-active" : ""}
+          aria-pressed={toolMode === "connector"}
+          onClick={() => onToolModeChange("connector")}
+        >
+          <ConnectorIcon />
+        </TooltipButton>
+        <TooltipButton
+          label="Frame"
+          shortcut={["F"]}
+          placement="right"
+          className={toolMode === "frame" ? "is-active" : ""}
+          aria-pressed={toolMode === "frame"}
+          onClick={() => onToolModeChange("frame")}
+        >
+          <FrameIcon />
+        </TooltipButton>
       </nav>
 
       <div className="hud-panel hud-bottom-left" aria-label="Cursor world coordinates">
@@ -89,11 +159,9 @@ export function CanvasToolbar({
       </div>
 
       <div className="hud-panel hud-bottom-right" role="toolbar" aria-label="Viewport controls">
-        <button
-          type="button"
-          className="tool-button"
-          aria-label={GRID_LABELS[gridMode]}
-          title={GRID_LABELS[gridMode]}
+        <TooltipButton
+          label={GRID_LABELS[gridMode]}
+          placement="top"
           onClick={onCycleGridMode}
         >
           {gridMode === "dots" ? (
@@ -103,61 +171,63 @@ export function CanvasToolbar({
           ) : (
             <GridOffIcon />
           )}
-        </button>
+        </TooltipButton>
 
         <span className="toolbar-divider" aria-hidden="true" />
 
-        <button
-          type="button"
-          className="tool-button"
-          aria-label="Fit to content (Shift+1)"
-          title="Fit to content (Shift+1)"
+        <TooltipButton
+          label="Fit to content"
+          shortcut={["Shift", "1"]}
+          placement="top"
           onClick={onFitToContent}
         >
           <FitContentIcon />
-        </button>
+        </TooltipButton>
 
-        <button
-          type="button"
-          className="tool-button"
-          aria-label="Reset viewport (Ctrl+0)"
-          title="Reset viewport to 100% centered (Ctrl+0)"
+        <TooltipButton
+          label="Reset viewport"
+          shortcut={["Ctrl", "0"]}
+          placement="top"
           onClick={onZoomReset}
         >
           <ResetViewIcon />
-        </button>
+        </TooltipButton>
 
         <span className="toolbar-divider" aria-hidden="true" />
 
-        <button
-          type="button"
-          className="tool-button"
-          aria-label="Zoom out (Ctrl+-)"
-          title="Zoom out (Ctrl+-)"
+        <TooltipButton
+          label="Zoom out"
+          shortcut={["Ctrl", "-"]}
+          placement="top"
           onClick={onZoomOut}
         >
           <ZoomOutIcon />
-        </button>
+        </TooltipButton>
 
         <button
           type="button"
-          className="zoom-readout"
-          aria-label={`Current zoom ${zoomPercent}. Click to reset viewport.`}
-          title="Reset zoom to 100% (Ctrl+0)"
+          className="zoom-readout has-tooltip"
+          aria-label={`Current zoom ${zoomPercent}. Reset viewport (Ctrl+0)`}
           onClick={onZoomReset}
         >
           {zoomPercent}
+          <span className="tool-tooltip tooltip-top" aria-hidden="true">
+            <span className="tool-tooltip-label">Reset zoom</span>
+            <span className="tool-tooltip-keys">
+              <kbd className="tool-kbd">Ctrl</kbd>
+              <kbd className="tool-kbd">0</kbd>
+            </span>
+          </span>
         </button>
 
-        <button
-          type="button"
-          className="tool-button"
-          aria-label="Zoom in (Ctrl++)"
-          title="Zoom in (Ctrl++)"
+        <TooltipButton
+          label="Zoom in"
+          shortcut={["Ctrl", "+"]}
+          placement="top"
           onClick={onZoomIn}
         >
           <ZoomInIcon />
-        </button>
+        </TooltipButton>
       </div>
     </div>
   );

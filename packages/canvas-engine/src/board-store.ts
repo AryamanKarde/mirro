@@ -3,6 +3,11 @@ import type { BoardMeta, BoardObject, BoardObjectPatch, BoardSnapshot } from "./
 
 export type BoardStoreListener = () => void;
 
+export interface BoardObjectUpdateEntry {
+  id: string;
+  patch: BoardObjectPatch;
+}
+
 /**
  * Storage-agnostic contract for reading, mutating, and observing board state.
  * Compatible with React's useSyncExternalStore and designed so a Yjs-backed
@@ -16,8 +21,11 @@ export interface BoardStore {
   getContentBounds(): Rect | null;
 
   addObject(object: BoardObject): void;
+  addObjects(objects: readonly BoardObject[]): void;
   updateObject(id: string, patch: BoardObjectPatch): BoardObject;
+  updateObjects(updates: readonly BoardObjectUpdateEntry[]): BoardObject[];
   deleteObject(id: string): boolean;
+  deleteObjects(ids: readonly string[]): number;
   replaceObjects(objects: readonly BoardObject[]): void;
   updateBoardMeta(patch: Partial<Pick<BoardMeta, "title" | "updatedAt">>): void;
   clear(): void;

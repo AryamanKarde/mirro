@@ -1,15 +1,33 @@
 import { Handle, Position } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo } from "react";
+import { useBoardInteraction } from "../BoardInteractionContext.js";
 import type { ShapeNodeData } from "../mappers.js";
 
 function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
   const { object } = data;
+  const { selectedObjectIds, activeDragObjectIds, isSelectMode, onObjectPointerDown } =
+    useBoardInteraction();
+  const isSelected = selectedObjectIds.has(object.id);
+  const isDragging = activeDragObjectIds.has(object.id);
+  const isLocked = Boolean(object.locked);
   const { width, height, shapeKind, fillColor, strokeColor, strokeWidth, text, textColor } = object;
   const inset = Math.max(1, strokeWidth / 2 + 1);
 
   return (
-    <div className="board-shape" style={{ width, height }}>
+    <div
+      className={`board-shape ${isSelected ? "is-selected" : ""} ${isSelectMode ? "is-interactive" : ""} ${isLocked ? "is-locked" : ""} ${isDragging ? "is-dragging" : ""}`}
+      style={{ width, height }}
+      onPointerDown={(event) => {
+        if (!isSelectMode) return;
+        onObjectPointerDown(object.id, event);
+      }}
+      onMouseDown={(event) => {
+        if (!isSelectMode) return;
+        event.stopPropagation();
+      }}
+      onDragStart={(event) => event.preventDefault()}
+    >
       <svg
         width={width}
         height={height}

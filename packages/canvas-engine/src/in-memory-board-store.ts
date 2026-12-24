@@ -1,6 +1,7 @@
-import type { BoardStore, BoardStoreListener } from "./board-store.js";
+import type { BoardObjectUpdateEntry, BoardStore, BoardStoreListener } from "./board-store.js";
 import { getRectBounds } from "./geometry.js";
 import type { Rect } from "./geometry.js";
+import { computeConnectorBounds } from "./object-factory.js";
 import { getBoardObjectBounds } from "./types.js";
 import type { BoardMeta, BoardObject, BoardObjectPatch, BoardSnapshot } from "./types.js";
 
@@ -114,12 +115,64 @@ export class InMemoryBoardStore implements BoardStore {
     return getRectBounds(this.objects.map(getBoardObjectBounds));
   }
 
+  private applyPatch(current: BoardObject, patch: BoardObjectPatch): BoardObject {
+    const updated = {
+      ...current,
+      ...patch,
+      id: current.id,
+      type: current.type,
+    } as BoardObject;
+
+    if ("parentId" in patch && patch.parentId === undefined) {
+      delete updated.parentId;
+    }
+    if ("locked" in patch && patch.locked === undefined) {
+      delete updated.locked;
+    }
+
+    if (updated.type === "connector") {
+      updated.start = { ...updated.start };
+      updated.end = { ...updated.end };
+      if ("sourceId" in patch && patch.sourceId === undefined) {
+        delete updated.sourceId;
+      }
+      if ("targetId" in patch && patch.targetId === undefined) {
+        delete updated.targetId;
+      }
+      const bounds = computeConnectorBounds(updated.start, updated.end);
+      updated.x = bounds.x;
+      updated.y = bounds.y;
+      updated.width = bounds.width;
+      updated.height = bounds.height;
+    }
+
+    return updated;
+  }
+
   addObject(object: BoardObject): void {
     if (this.objectsById.has(object.id)) {
       throw new Error(`Board object with id "${object.id}" already exists`);
     }
     this.objectsById.set(object.id, this.objects.length);
     this.objects.push(cloneBoardObject(object));
+    this.commit();
+  }
+
+  addObjects(objects: readonly BoardObject[]): void {
+    if (objects.length === 0) {
+      return;
+    }
+    const seen = new Set<string>();
+    for (const object of objects) {
+      if (this.objectsById.has(object.id) || seen.has(object.id)) {
+        throw new Error(`Board object with id "${object.id}" already exists`);
+      }
+      seen.add(object.id);
+    }
+    for (const object of objects) {
+      this.objectsById.set(object.id, this.objects.length);
+      this.objects.push(cloneBoardObject(object));
+    }
     this.commit();
   }
 
@@ -133,21 +186,38 @@ export class InMemoryBoardStore implements BoardStore {
       throw new Error(`Board object with id "${id}" was not found`);
     }
 
-    const updated = {
-      ...current,
-      ...patch,
-      id: current.id,
-      type: current.type,
-    } as BoardObject;
-
-    if (updated.type === "connector") {
-      updated.start = { ...updated.start };
-      updated.end = { ...updated.end };
-    }
-
+    const updated = this.applyPatch(current, patch);
     this.objects[index] = updated;
     this.commit();
     return cloneBoardObject(updated);
+  }
+
+  updateObjects(updates: readonly BoardObjectUpdateEntry[]): BoardObject[] {
+    if (updates.length === 0) {
+      return [];
+    }
+    // Validate all targets before mutating to keep batch updates atomic.
+    const staged: { index: number; updated: BoardObject }[] = [];
+    const latestById = new Map<string, BoardObject>();
+    for (const entry of updates) {
+      const index = this.objectsById.get(entry.id);
+      if (index === undefined) {
+        throw new Error(`Board object with id "${entry.id}" was not found`);
+      }
+      const base = latestById.get(entry.id) ?? this.objects[index];
+      if (!base) {
+        throw new Error(`Board object with id "${entry.id}" was not found`);
+      }
+      const updated = this.applyPatch(base, entry.patch);
+      latestById.set(entry.id, updated);
+      staged.push({ index, updated });
+    }
+
+    for (const item of staged) {
+      this.objects[item.index] = item.updated;
+    }
+    this.commit();
+    return staged.map((item) => cloneBoardObject(item.updated));
   }
 
   deleteObject(id: string): boolean {
@@ -159,6 +229,25 @@ export class InMemoryBoardStore implements BoardStore {
     this.rebuildIndex();
     this.commit();
     return true;
+  }
+
+  deleteObjects(ids: readonly string[]): number {
+    if (ids.length === 0) {
+      return 0;
+    }
+    const toDelete = new Set<string>();
+    for (const id of ids) {
+      if (this.objectsById.has(id)) {
+        toDelete.add(id);
+      }
+    }
+    if (toDelete.size === 0) {
+      return 0;
+    }
+    this.objects = this.objects.filter((object) => !toDelete.has(object.id));
+    this.rebuildIndex();
+    this.commit();
+    return toDelete.size;
   }
 
   replaceObjects(objects: readonly BoardObject[]): void {

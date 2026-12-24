@@ -11,6 +11,7 @@ const sampleNote: StickyNoteObject = {
   y: 50,
   width: 200,
   height: 160,
+  zIndex: 0,
   text: "Ship canvas foundation",
   backgroundColor: "#fef08a",
   textColor: "#1e293b",
@@ -25,11 +26,14 @@ const sampleConnector: ConnectorObject = {
   y: -50,
   width: 150,
   height: 100,
+  zIndex: -100,
   start: { x: -100, y: -50 },
   end: { x: 50, y: 50 },
   strokeColor: "#64748b",
   strokeWidth: 2,
-  arrowEnd: true,
+  lineStyle: "solid",
+  startArrow: "none",
+  endArrow: "arrow",
   updatedAt: timestamp,
   updatedBy: "local-user",
 };
@@ -89,6 +93,15 @@ describe("InMemoryBoardStore", () => {
 
     stored.end.y = -9999;
     expect((store.getObjectById("conn-1") as ConnectorObject).end.y).toBe(100);
+
+    const movedConnector = store.updateObject("conn-1", {
+      start: { x: 200, y: 10 },
+      end: { x: 50, y: 10 },
+    }) as ConnectorObject;
+    expect(movedConnector.x).toBe(50);
+    expect(movedConnector.y).toBe(10);
+    expect(movedConnector.width).toBe(150);
+    expect(movedConnector.height).toBe(1);
   });
 
   it("rejects duplicate IDs and missing update targets", () => {
@@ -114,5 +127,56 @@ describe("InMemoryBoardStore", () => {
     unsubscribe();
     store.clear();
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports atomic batch addObjects, updateObjects, and deleteObjects", () => {
+    const note2: StickyNoteObject = {
+      ...sampleNote,
+      id: "note-2",
+      x: 360,
+      zIndex: 1,
+    };
+    const store = createInMemoryBoardStore();
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    store.addObjects([sampleNote, note2, sampleConnector]);
+    expect(store.getObjects()).toHaveLength(3);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    const updated = store.updateObjects([
+      { id: "note-1", patch: { x: 120, locked: true } },
+      { id: "note-2", patch: { x: 380 } },
+    ]);
+    expect(updated).toHaveLength(2);
+    expect(store.getObjectById("note-1")?.x).toBe(120);
+    expect(store.getObjectById("note-1")?.locked).toBe(true);
+    expect(store.getObjectById("note-2")?.x).toBe(380);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // Clearing locked via undefined removes the optional field cleanly
+    store.updateObjects([{ id: "note-1", patch: { locked: undefined } }]);
+    expect(store.getObjectById("note-1")?.locked).toBeUndefined();
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    // Atomic validation failure leaves existing state untouched
+    expect(() =>
+      store.updateObjects([
+        { id: "note-1", patch: { x: 999 } },
+        { id: "missing-id", patch: { x: 1 } },
+      ]),
+    ).toThrow(/not found/i);
+    expect(store.getObjectById("note-1")?.x).toBe(120);
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    expect(() => store.addObjects([{ ...sampleNote, id: "note-3" }, note2])).toThrow(
+      /already exists/i,
+    );
+    expect(store.getObjectById("note-3")).toBeUndefined();
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    expect(store.deleteObjects(["note-1", "missing", "note-2"])).toBe(2);
+    expect(store.getObjects()).toHaveLength(1);
+    expect(listener).toHaveBeenCalledTimes(4);
   });
 });
