@@ -11,7 +11,7 @@ import {
 } from "./lib/revocation.js";
 import { createRequireAuth, createRequireBoardPrincipal } from "./middleware/auth.js";
 import { errorHandler } from "./middleware/error-handler.js";
-import { createAuthRateLimiters } from "./middleware/rate-limit.js";
+import { createAiRateLimiters, createAuthRateLimiters } from "./middleware/rate-limit.js";
 import { createAuthRouter } from "./routes/auth.routes.js";
 import { createBoardRouter } from "./routes/board.routes.js";
 import { createEvalRouter } from "./routes/eval.routes.js";
@@ -21,6 +21,8 @@ import { createRolesRouter } from "./routes/roles.routes.js";
 import { createShareLinkRouter } from "./routes/share-link.routes.js";
 import { createWorkspaceRouter } from "./routes/workspace.routes.js";
 import { ActivityService } from "./services/activity.service.js";
+import { AiJobService } from "./services/ai-job.service.js";
+import { createAiJobQueue, type AiJobQueue } from "./services/ai-queue.js";
 import { AuthService } from "./services/auth.service.js";
 import { AuthorizationService } from "./services/authorization.service.js";
 import {
@@ -45,6 +47,7 @@ export interface CreateAppDeps {
   revocationNotifier?: AccessRevocationNotifier;
   boardDocumentPersistence?: BoardDocumentPersistence;
   documentChangeNotifier?: BoardDocumentChangeNotifier;
+  aiQueue?: AiJobQueue;
   wsTicketService?: WsTicketService;
   authz?: AuthorizationService;
 }
@@ -113,10 +116,22 @@ export function createApp(deps: CreateAppDeps): Express {
     config,
     boardDocumentService,
   });
+  const aiQueue = deps.aiQueue ?? createAiJobQueue(config.redisUrl, config.aiQueueName);
+  const aiJobService = new AiJobService({
+    prisma,
+    authz,
+    persistence: documentPersistence,
+    aiQueue,
+    activityService,
+    config,
+    ...(deps.documentChangeNotifier ? { changeNotifier: deps.documentChangeNotifier } : {}),
+  });
 
   const requireAuth = createRequireAuth({ prisma, config });
   const requireBoardPrincipal = createRequireBoardPrincipal({ prisma, config });
   const { credentialsLimiter, refreshLimiter } = createAuthRateLimiters(config);
+  const { perUserLimiter: aiPerUserLimiter, perBoardLimiter: aiPerBoardLimiter } =
+    createAiRateLimiters(config);
 
   const app = express();
   app.disable("x-powered-by");
@@ -194,6 +209,9 @@ export function createApp(deps: CreateAppDeps): Express {
       invitationService,
       commentService,
       activityService,
+      aiJobService,
+      aiPerUserLimiter,
+      aiPerBoardLimiter,
       requireAuth,
       requireBoardPrincipal,
     }),

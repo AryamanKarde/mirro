@@ -52,6 +52,7 @@ import {
   RoundedRectIcon,
   SendBackwardIcon,
   SendToBackIcon,
+  SparklesIcon,
   TrashIcon,
   UnlockIcon,
 } from "./Icons.js";
@@ -74,6 +75,7 @@ export interface ObjectToolbarProps {
   onToggleLock: () => void;
   onDelete: () => void;
   onStartEdit: (id: string) => void;
+  onClusterWithAi?: () => void;
 }
 
 const SHAPE_KINDS: readonly { value: ShapeKind; label: string }[] = [
@@ -349,6 +351,7 @@ function ObjectToolbarComponent({
   onToggleLock,
   onDelete,
   onStartEdit,
+  onClusterWithAi,
 }: ObjectToolbarProps) {
   const subscribeViewport = useCallback(
     (listener: () => void) => transientStore.subscribeViewport(listener),
@@ -435,6 +438,7 @@ function ObjectToolbarComponent({
   const allLocked = lockState === "all";
   const singleLocked = Boolean(object?.locked);
   const canDistribute = selectedObjects.length >= 3 && !allLocked;
+  const stickyCount = selectedObjects.filter((obj) => obj.type === "sticky_note").length;
 
   // Compute clamped floating screen position around selection bounds using measured width.
   const screenRect = worldRectToScreen(selectionBounds, viewport);
@@ -489,6 +493,16 @@ function ObjectToolbarComponent({
       {isMulti && (
         <>
           <span className="selection-count-badge">{selectedObjects.length} selected</span>
+          {onClusterWithAi && stickyCount >= 2 && (
+            <TooltipButton
+              label="Cluster sticky notes with AI"
+              placement={popoverPlacement}
+              className="tool-button-sm ai-context-btn"
+              onClick={onClusterWithAi}
+            >
+              <SparklesIcon />
+            </TooltipButton>
+          )}
           <span className="toolbar-divider" aria-hidden="true" />
 
           <div className="style-group is-tight" role="group" aria-label="Align objects">

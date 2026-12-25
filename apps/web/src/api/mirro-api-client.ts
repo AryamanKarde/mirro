@@ -1,6 +1,10 @@
 import type {
   ActivityEventSummary,
   ActivityListQuery,
+  AiJobListQuery,
+  AiJobSummary,
+  ApplyAiJobRequestInput,
+  ApplyAiJobResponse,
   AuthResponse,
   BoardCollaboratorSummary,
   BoardDocumentResponse,
@@ -11,6 +15,7 @@ import type {
   BoardSummary,
   CommentListQuery,
   CommentSummary,
+  CreateAiJobRequestInput,
   CreateCommentRequest,
   CreateWsTicketResponse,
   CreatedInvitationResponse,
@@ -612,6 +617,84 @@ export class MirroApiClient {
       method: "PUT",
       body: JSON.stringify(payload),
     });
+  }
+
+  // ---- AI jobs ----
+
+  async listAiJobs(
+    boardId: string,
+    query?: Partial<AiJobListQuery>,
+  ): Promise<{ jobs: AiJobSummary[]; pagination: PaginationMeta }> {
+    const qs = buildQueryString({
+      page: query?.page,
+      limit: query?.limit,
+      status: query?.status,
+      type: query?.type,
+    });
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/ai/jobs${qs}`);
+  }
+
+  async createAiJob(
+    boardId: string,
+    input: CreateAiJobRequestInput,
+    idempotencyKey?: string,
+  ): Promise<{ job: AiJobSummary; replayed: boolean }> {
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) {
+      headers["Idempotency-Key"] = idempotencyKey;
+    }
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/ai/jobs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getAiJob(boardId: string, jobId: string): Promise<{ job: AiJobSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}`,
+    );
+  }
+
+  async cancelAiJob(boardId: string, jobId: string): Promise<{ job: AiJobSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: "POST" },
+    );
+  }
+
+  async applyAiJob(
+    boardId: string,
+    jobId: string,
+    input: ApplyAiJobRequestInput = {},
+    idempotencyKey?: string,
+  ): Promise<ApplyAiJobResponse> {
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) {
+      headers["Idempotency-Key"] = idempotencyKey;
+    }
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}/apply`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async rejectAiJob(
+    boardId: string,
+    jobId: string,
+    reason?: string,
+  ): Promise<{ job: AiJobSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}/reject`,
+      {
+        method: "POST",
+        body: JSON.stringify(reason ? { reason } : {}),
+      },
+    );
   }
 }
 

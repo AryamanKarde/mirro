@@ -12,6 +12,7 @@ import {
   MapIcon,
   MoreHorizontalIcon,
   RedoIcon,
+  SparklesIcon,
   TrashIcon,
   UndoIcon,
   UploadIcon,
@@ -24,6 +25,8 @@ export interface TopToolbarProps {
   snapEnabled: boolean;
   isMiniMapOpen: boolean;
   isShortcutsOpen: boolean;
+  isAiPanelOpen?: boolean;
+  aiActiveCount?: number;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
@@ -44,6 +47,7 @@ export interface TopToolbarProps {
   onToggleSnap: () => void;
   onToggleMiniMap: () => void;
   onToggleShortcuts: () => void;
+  onToggleAiPanel?: () => void;
   onFitToContent: () => void;
   onSelectAll: () => void;
   onExportBoard: () => void;
@@ -186,6 +190,8 @@ function TopToolbarComponent({
   snapEnabled,
   isMiniMapOpen,
   isShortcutsOpen,
+  isAiPanelOpen = false,
+  aiActiveCount = 0,
   canUndo,
   canRedo,
   undoLabel,
@@ -206,6 +212,7 @@ function TopToolbarComponent({
   onToggleSnap,
   onToggleMiniMap,
   onToggleShortcuts,
+  onToggleAiPanel,
   onFitToContent,
   onSelectAll,
   onExportBoard,
@@ -523,6 +530,24 @@ function TopToolbarComponent({
       </header>
 
       <div className="hud-panel hud-top-right" role="toolbar" aria-label="Workspace preferences">
+        {onToggleAiPanel && (
+          <>
+            <button
+              type="button"
+              className={`ai-toolbar-btn ${isAiPanelOpen ? "is-active" : ""}`}
+              aria-pressed={isAiPanelOpen}
+              aria-label="Toggle AI Assistant"
+              title="AI Assistant"
+              onClick={onToggleAiPanel}
+            >
+              <SparklesIcon className="ai-toolbar-icon" />
+              <span>AI</span>
+              {aiActiveCount > 0 && <span className="ai-toolbar-dot" aria-hidden="true" />}
+            </button>
+            <span className="toolbar-divider" aria-hidden="true" />
+          </>
+        )}
+
         <TooltipButton
           label={snapEnabled ? "Snapping on (hold Alt to bypass)" : "Snapping off"}
           placement="bottom"

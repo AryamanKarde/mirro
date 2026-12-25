@@ -36,6 +36,7 @@ import type {
 } from "@mirro/canvas-engine";
 import { createYjsBoardHistory, createYjsBoardStore } from "@mirro/crdt";
 import type { YjsBoardStore } from "@mirro/crdt";
+import type { AiJobType } from "@mirro/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   BoardViewportHandle,
@@ -51,6 +52,7 @@ import { ReactFlowBoard } from "./canvas/react-flow/ReactFlowBoard.js";
 import { SAMPLE_BOARD_OBJECTS } from "./canvas/sample-board.js";
 import { createBoardTransientStore } from "./canvas/transient-store.js";
 import { useBoardKeyboardShortcuts } from "./canvas/useBoardKeyboardShortcuts.js";
+import { AiPanel } from "./components/AiPanel.js";
 import { CanvasToolbar } from "./components/CanvasToolbar.js";
 import { ContextMenu } from "./components/ContextMenu.js";
 import type { ContextMenuState } from "./components/ContextMenu.js";
@@ -64,6 +66,7 @@ import type { ToastMessage, ToastTone } from "./components/ToastNotice.js";
 import { TopToolbar } from "./components/TopToolbar.js";
 import { ZoomControls } from "./components/ZoomControls.js";
 import { createMirroApiClient } from "./api/mirro-api-client.js";
+import { useAiJobs } from "./ai/useAiJobs.js";
 import { useBoardCollaboration } from "./collaboration/useBoardCollaboration.js";
 import { downloadBoardJson, readBoardJsonFile } from "./persistence/board-io.js";
 import { createLocalBoardRepository } from "./persistence/local-board-repository.js";
@@ -248,6 +251,12 @@ function BoardSessionView({
   onOpenBoardMode,
 }: BoardSessionViewProps) {
   const [isServerBoardsOpen, setIsServerBoardsOpen] = useState(false);
+  const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
+  const [preferredAiJobType, setPreferredAiJobType] = useState<AiJobType | null>(null);
+  const [aiPermissions, setAiPermissions] = useState<{ canGenerate: boolean; canApply: boolean }>({
+    canGenerate: false,
+    canApply: false,
+  });
   const [serverBoardHydrated, setServerBoardHydrated] = useState<boolean>(
     () => activeServerBoardId === null,
   );
@@ -336,6 +345,48 @@ function BoardSessionView({
 
   const dismissToast = useCallback(() => {
     setToast(null);
+  }, []);
+
+  const aiJobs = useAiJobs({
+    boardId: activeServerBoardId,
+    apiClient: DEFAULT_API_CLIENT,
+    isOpen: isAiPanelOpen,
+    onNotify: showToast,
+  });
+
+  // Load effective AI permissions for the active server board (UI convenience only; server enforces).
+  useEffect(() => {
+    if (!activeServerBoardId || !DEFAULT_API_CLIENT.hasAuth()) {
+      return;
+    }
+    let cancelled = false;
+    void DEFAULT_API_CLIENT.getBoardAccess(activeServerBoardId).then(
+      ({ access }) => {
+        if (cancelled) return;
+        const permSet = new Set(access.effectivePermissions);
+        setAiPermissions({
+          canGenerate: !access.isArchived && !access.isShareLink && permSet.has("ai.generate"),
+          canApply: !access.isArchived && !access.isShareLink && permSet.has("ai.apply"),
+        });
+      },
+      () => {
+        if (!cancelled) {
+          setAiPermissions({ canGenerate: false, canApply: false });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeServerBoardId]);
+
+  const handleToggleAiPanel = useCallback(() => {
+    setIsAiPanelOpen((open) => !open);
+  }, []);
+
+  const handleClusterWithAi = useCallback(() => {
+    setPreferredAiJobType("CLUSTER_NOTES");
+    setIsAiPanelOpen(true);
   }, []);
 
   const handleVersionRestored = useCallback(
@@ -1161,6 +1212,8 @@ function BoardSessionView({
           snapEnabled={snapEnabled}
           isMiniMapOpen={isMiniMapOpen}
           isShortcutsOpen={isShortcutsOpen}
+          isAiPanelOpen={isAiPanelOpen}
+          aiActiveCount={aiJobs.activeCount}
           canUndo={historyState.canUndo}
           canRedo={historyState.canRedo}
           undoLabel={historyState.undoLabel}
@@ -1181,6 +1234,7 @@ function BoardSessionView({
           onToggleSnap={handleToggleSnap}
           onToggleMiniMap={handleToggleMiniMap}
           onToggleShortcuts={handleToggleShortcuts}
+          onToggleAiPanel={handleToggleAiPanel}
           onFitToContent={handleFitToContent}
           onSelectAll={handleSelectAll}
           onExportBoard={handleExportBoard}
@@ -1213,8 +1267,26 @@ function BoardSessionView({
             onToggleLock={handleToggleLock}
             onDelete={handleDeleteSelected}
             onStartEdit={handleStartEdit}
+            {...(activeServerBoardId && aiPermissions.canGenerate
+              ? { onClusterWithAi: handleClusterWithAi }
+              : {})}
           />
         )}
+
+        <AiPanel
+          isOpen={isAiPanelOpen}
+          isServerBoard={Boolean(activeServerBoardId)}
+          canGenerate={aiPermissions.canGenerate}
+          canApply={aiPermissions.canApply}
+          selectedObjectIds={validSelectedIds}
+          preferredJobType={preferredAiJobType}
+          controller={aiJobs}
+          onClose={() => setIsAiPanelOpen(false)}
+          onOpenBoards={() => {
+            setIsAiPanelOpen(false);
+            setIsServerBoardsOpen(true);
+          }}
+        />
 
         {isMiniMapOpen && (
           <MiniMapNavigator

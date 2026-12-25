@@ -23,6 +23,7 @@
     "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "dependencies": {
+    "@mirro/canvas-engine": "*",
     "@mirro/crdt": "*",
     "@mirro/shared": "*",
     "openai": "^7.82.1",

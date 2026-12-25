@@ -1,0 +1,504 @@
+import {
+  AI_INPUT_LIMITS,
+  AI_JOB_METADATA,
+  AI_JOB_TYPES,
+  isActiveAiJobStatus,
+  type AiJobResult,
+  type AiJobSummary,
+  type AiJobType,
+} from "@mirro/shared";
+import { useMemo, useState } from "react";
+import type { AiJobsController } from "../ai/useAiJobs.js";
+import { AiResultPreview } from "./AiResultPreview.js";
+import { CloseIcon, SparklesIcon } from "./Icons.js";
+
+export interface AiPanelProps {
+  readonly isOpen: boolean;
+  readonly isServerBoard: boolean;
+  readonly canGenerate: boolean;
+  readonly canApply: boolean;
+  readonly selectedObjectIds: readonly string[];
+  readonly preferredJobType?: AiJobType | null;
+  readonly controller: AiJobsController;
+  readonly onClose: () => void;
+  readonly onOpenBoards?: () => void;
+}
+
+function getDefaultSelectableIds(result: AiJobResult | null): string[] {
+  if (!result) return [];
+  switch (result.type) {
+    case "EXTRACT_ACTION_ITEMS":
+      return result.items.map((item) => item.id);
+    case "DESIGN_CRITIQUE":
+      return result.issues.map((issue) => issue.id);
+    case "DETECT_THEMES":
+      return result.themes.map((theme) => theme.id);
+    case "BRAINSTORM_SUGGESTIONS":
+      return result.suggestions.map((s) => s.id);
+    default:
+      return [];
+  }
+}
+
+function supportsSelectiveItems(result: AiJobResult | null): boolean {
+  if (!result) return false;
+  return (
+    result.type === "EXTRACT_ACTION_ITEMS" ||
+    result.type === "DESIGN_CRITIQUE" ||
+    result.type === "DETECT_THEMES" ||
+    result.type === "BRAINSTORM_SUGGESTIONS"
+  );
+}
+
+function formatStatusLabel(job: AiJobSummary): string {
+  if (job.status === "COMPLETED") {
+    if (job.decision === "APPLIED") return "Applied";
+    if (job.decision === "REJECTED") return "Dismissed";
+    if (job.isStale) return "Stale";
+    return "Ready";
+  }
+  return job.status.charAt(0) + job.status.slice(1).toLowerCase();
+}
+
+function formatRelativeTime(iso: string): string {
+  const diffSec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+export function AiPanel({
+  isOpen,
+  isServerBoard,
+  canGenerate,
+  canApply,
+  selectedObjectIds,
+  preferredJobType,
+  controller,
+  onClose,
+  onOpenBoards,
+}: AiPanelProps) {
+  const [tab, setTab] = useState<"assistant" | "history">("assistant");
+  const [selectedType, setSelectedType] = useState<AiJobType>(
+    preferredJobType ?? "SUMMARIZE_BOARD",
+  );
+  const [lastPreferredType, setLastPreferredType] = useState<AiJobType | null>(
+    preferredJobType ?? null,
+  );
+  const [prompt, setPrompt] = useState("");
+  const [useSelection, setUseSelection] = useState(
+    Boolean(
+      preferredJobType &&
+        selectedObjectIds.length > 0 &&
+        AI_JOB_METADATA[preferredJobType].supportsSelection,
+    ),
+  );
+  const [selectedItemsByJob, setSelectedItemsByJob] = useState<Record<string, string[]>>({});
+
+  if ((preferredJobType ?? null) !== lastPreferredType) {
+    setLastPreferredType(preferredJobType ?? null);
+    if (preferredJobType) {
+      setSelectedType(preferredJobType);
+      setTab("assistant");
+      if (selectedObjectIds.length > 0 && AI_JOB_METADATA[preferredJobType].supportsSelection) {
+        setUseSelection(true);
+      }
+    }
+  }
+
+  const activeMeta = AI_JOB_METADATA[selectedType];
+  const inspectedJob = controller.selectedJob;
+
+  const selectedItemIds = useMemo(() => {
+    if (!inspectedJob) return [];
+    const custom = selectedItemsByJob[inspectedJob.id];
+    if (custom !== undefined) return custom;
+    return getDefaultSelectableIds(inspectedJob.result);
+  }, [inspectedJob, selectedItemsByJob]);
+
+  const promptTooShort = activeMeta.requiresPrompt && prompt.trim().length < 5;
+  const canSubmit =
+    isServerBoard && canGenerate && !controller.isSubmitting && !promptTooShort;
+
+  const selectableActive =
+    inspectedJob?.status === "COMPLETED" &&
+    inspectedJob.decision === "PENDING_REVIEW" &&
+    supportsSelectiveItems(inspectedJob.result);
+
+  const applyDisabled = useMemo(() => {
+    if (!inspectedJob || !canApply || controller.isApplying) return true;
+    if (inspectedJob.isStale) return true;
+    if (selectableActive && selectedItemIds.length === 0) return true;
+    return false;
+  }, [canApply, controller.isApplying, inspectedJob, selectableActive, selectedItemIds.length]);
+
+  if (!isOpen) {
+    return null;
+  }
+
+  const handleToggleItemId = (id: string) => {
+    if (!inspectedJob) return;
+    setSelectedItemsByJob((prev) => {
+      const current = prev[inspectedJob.id] ?? getDefaultSelectableIds(inspectedJob.result);
+      const next = current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [...current, id];
+      return { ...prev, [inspectedJob.id]: next };
+    });
+  };
+
+  const handleSubmit = async () => {
+    const scopeIds =
+      useSelection && activeMeta.supportsSelection && selectedObjectIds.length > 0
+        ? selectedObjectIds
+        : undefined;
+    await controller.createJob({
+      type: selectedType,
+      ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
+      ...(scopeIds ? { selectedObjectIds: scopeIds } : {}),
+    });
+  };
+
+  return (
+    <aside
+      className="hud-panel ai-panel"
+      role="complementary"
+      aria-label="AI Assistant"
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <div className="ai-panel-header">
+        <div className="ai-panel-title-wrap">
+          <SparklesIcon className="ai-panel-icon" />
+          <h3 className="ai-panel-title">AI Assistant</h3>
+        </div>
+        <button
+          type="button"
+          className="tool-button-sm ai-close-btn"
+          aria-label="Close AI panel"
+          onClick={onClose}
+        >
+          <CloseIcon />
+        </button>
+      </div>
+
+      <div className="ai-tabs" role="tablist" aria-label="AI panel views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "assistant"}
+          className={`ai-tab ${tab === "assistant" ? "is-active" : ""}`}
+          onClick={() => setTab("assistant")}
+        >
+          Assistant
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "history"}
+          className={`ai-tab ${tab === "history" ? "is-active" : ""}`}
+          onClick={() => setTab("history")}
+        >
+          History
+          {controller.activeCount > 0 && (
+            <span className="ai-tab-badge">{controller.activeCount}</span>
+          )}
+        </button>
+      </div>
+
+      {!isServerBoard ? (
+        <div className="ai-empty-state">
+          <p>Sign in and open a cloud board to run asynchronous AI actions with team sync.</p>
+          {onOpenBoards && (
+            <button type="button" className="ai-btn ai-btn-primary" onClick={onOpenBoards}>
+              Open cloud boards
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="ai-panel-body">
+          {controller.error && (
+            <div className="ai-alert is-error" role="alert">
+              <span>{controller.error}</span>
+              <button
+                type="button"
+                className="ai-alert-dismiss"
+                onClick={controller.clearError}
+                aria-label="Dismiss error"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {tab === "assistant" ? (
+            <>
+              {!canGenerate && (
+                <div className="ai-alert is-info">
+                  You have read-only AI access on this board. You can inspect past results, but
+                  creating new AI jobs requires Editor access.
+                </div>
+              )}
+
+              <div className="ai-action-grid" role="group" aria-label="AI actions">
+                {AI_JOB_TYPES.map((type) => {
+                  const meta = AI_JOB_METADATA[type];
+                  const active = selectedType === type;
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      className={`ai-action-chip ${active ? "is-active" : ""}`}
+                      onClick={() => {
+                        setSelectedType(type);
+                        if (!meta.supportsSelection) {
+                          setUseSelection(false);
+                        }
+                      }}
+                    >
+                      {meta.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="ai-selected-meta">
+                <strong>{activeMeta.label}</strong>
+                <span>{activeMeta.description}</span>
+              </div>
+
+              {activeMeta.supportsSelection && selectedObjectIds.length > 0 && (
+                <label className="ai-scope-toggle">
+                  <input
+                    type="checkbox"
+                    checked={useSelection}
+                    onChange={(event) => setUseSelection(event.target.checked)}
+                  />
+                  <span>
+                    Focus on {selectedObjectIds.length} selected object
+                    {selectedObjectIds.length === 1 ? "" : "s"}
+                  </span>
+                </label>
+              )}
+
+              <div className="ai-prompt-wrap">
+                <textarea
+                  className="ai-prompt-input"
+                  rows={3}
+                  maxLength={AI_INPUT_LIMITS.maxPromptChars}
+                  placeholder={activeMeta.promptPlaceholder}
+                  aria-label="AI prompt"
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  onKeyDown={(event) => event.stopPropagation()}
+                />
+                <div className="ai-prompt-footer">
+                  <span className="ai-char-count">
+                    {prompt.length} / {AI_INPUT_LIMITS.maxPromptChars}
+                  </span>
+                  <button
+                    type="button"
+                    className="ai-btn ai-btn-primary"
+                    disabled={!canSubmit}
+                    onClick={() => void handleSubmit()}
+                  >
+                    {controller.isSubmitting ? "Starting…" : `Run ${activeMeta.shortLabel}`}
+                  </button>
+                </div>
+              </div>
+
+              {inspectedJob && (
+                <div className="ai-job-detail">
+                  <div className="ai-job-detail-header">
+                    <span className="ai-job-detail-type">
+                      {AI_JOB_METADATA[inspectedJob.type].label}
+                    </span>
+                    <span
+                      className={`ai-status-pill is-${inspectedJob.status.toLowerCase()} ${
+                        inspectedJob.isStale ? "is-stale" : ""
+                      }`}
+                    >
+                      {formatStatusLabel(inspectedJob)}
+                    </span>
+                  </div>
+
+                  {isActiveAiJobStatus(inspectedJob.status) && (
+                    <div className="ai-progress-box">
+                      <div className="ai-progress-row">
+                        <span className="ai-spinner" aria-hidden="true" />
+                        <span>{inspectedJob.progressMessage ?? "Processing…"}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="ai-btn ai-btn-secondary"
+                        onClick={() => void controller.cancelJob(inspectedJob.id)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+
+                  {inspectedJob.status === "FAILED" && (
+                    <div className="ai-alert is-error">
+                      <span>{inspectedJob.errorMessage ?? "AI job failed."}</span>
+                      {canGenerate && (
+                        <button
+                          type="button"
+                          className="ai-btn ai-btn-secondary"
+                          onClick={() => void controller.rerunJob(inspectedJob)}
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {inspectedJob.status === "COMPLETED" && inspectedJob.result && (
+                    <>
+                      {inspectedJob.isStale && inspectedJob.decision === "PENDING_REVIEW" && (
+                        <div className="ai-alert is-warning" role="alert">
+                          <div>
+                            <strong>Proposal is stale</strong> — the board changed since this
+                            proposal was generated (v{inspectedJob.baseBoardVersion} → v
+                            {inspectedJob.currentBoardVersion}).
+                          </div>
+                          {canGenerate && (
+                            <button
+                              type="button"
+                              className="ai-btn ai-btn-secondary"
+                              onClick={() => void controller.rerunJob(inspectedJob)}
+                            >
+                              Re-run on latest board
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <AiResultPreview
+                        result={inspectedJob.result}
+                        selectedItemIds={selectedItemIds}
+                        onToggleItemId={handleToggleItemId}
+                        showCheckboxes={Boolean(selectableActive && canApply)}
+                      />
+
+                      {inspectedJob.proposedOperations &&
+                        inspectedJob.decision === "PENDING_REVIEW" && (
+                          <div className="ai-ops-summary">
+                            {inspectedJob.proposedOperations.createsCount > 0 && (
+                              <span>
+                                +{inspectedJob.proposedOperations.createsCount} object(s)
+                              </span>
+                            )}
+                            {inspectedJob.proposedOperations.movesCount > 0 && (
+                              <span>
+                                ↻ {inspectedJob.proposedOperations.movesCount} moved
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                      {inspectedJob.decision === "PENDING_REVIEW" && (
+                        <div className="ai-review-actions">
+                          <button
+                            type="button"
+                            className="ai-btn ai-btn-secondary"
+                            disabled={!canApply || controller.isApplying}
+                            onClick={() => void controller.rejectJob(inspectedJob.id)}
+                          >
+                            {inspectedJob.requiresApproval ? "Reject" : "Dismiss"}
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-btn ai-btn-primary"
+                            disabled={applyDisabled}
+                            onClick={() =>
+                              void controller.applyJob(
+                                inspectedJob.id,
+                                selectableActive ? selectedItemIds : undefined,
+                              )
+                            }
+                          >
+                            {controller.isApplying
+                              ? "Applying…"
+                              : inspectedJob.requiresApproval
+                                ? "Accept & apply"
+                                : "Add to board"}
+                          </button>
+                        </div>
+                      )}
+
+                      {inspectedJob.decision === "APPLIED" && (
+                        <div className="ai-alert is-success">
+                          Applied to board (v{inspectedJob.appliedVersion})
+                          {inspectedJob.appliedBy ? ` by ${inspectedJob.appliedBy.displayName}` : ""}
+                          .
+                        </div>
+                      )}
+
+                      {inspectedJob.decision === "REJECTED" && (
+                        <div className="ai-alert is-info">
+                          Proposal dismissed
+                          {inspectedJob.rejectedBy ? ` by ${inspectedJob.rejectedBy.displayName}` : ""}
+                          .
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="ai-history-list">
+              <div className="ai-history-toolbar">
+                <span>Recent AI jobs</span>
+                <button
+                  type="button"
+                  className="ai-link-btn"
+                  disabled={controller.isLoadingList}
+                  onClick={() => void controller.refreshJobs()}
+                >
+                  {controller.isLoadingList ? "Refreshing…" : "Refresh"}
+                </button>
+              </div>
+              {controller.jobs.length === 0 ? (
+                <p className="ai-preview-muted">No AI jobs have been run on this board yet.</p>
+              ) : (
+                controller.jobs.map((job) => (
+                  <button
+                    key={job.id}
+                    type="button"
+                    className={`ai-history-item ${
+                      controller.selectedJob?.id === job.id ? "is-selected" : ""
+                    }`}
+                    onClick={() => {
+                      controller.selectJob(job.id);
+                      setTab("assistant");
+                    }}
+                  >
+                    <div className="ai-history-item-top">
+                      <strong>{AI_JOB_METADATA[job.type].shortLabel}</strong>
+                      <span
+                        className={`ai-status-pill is-${job.status.toLowerCase()} ${
+                          job.isStale ? "is-stale" : ""
+                        }`}
+                      >
+                        {formatStatusLabel(job)}
+                      </span>
+                    </div>
+                    {job.prompt && <div className="ai-history-prompt">{job.prompt}</div>}
+                    <div className="ai-history-meta">
+                      <span>{job.requestedBy?.displayName ?? "Unknown user"}</span>
+                      <span>{formatRelativeTime(job.createdAt)}</span>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}

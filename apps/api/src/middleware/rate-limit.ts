@@ -1,4 +1,5 @@
-import rateLimit from "express-rate-limit";
+import type { Request } from "express";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { ApiConfig } from "../config/env.js";
 
 function createJsonRateLimitHandler(message: string) {
@@ -34,5 +35,37 @@ export function createAuthRateLimiters(config: ApiConfig) {
   return {
     credentialsLimiter,
     refreshLimiter,
+  };
+}
+
+export function createAiRateLimiters(config: ApiConfig) {
+  const perUserLimiter = rateLimit({
+    windowMs: config.aiRateLimitWindowMs,
+    max: config.aiRateLimitMaxPerUser,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    keyGenerator: (req: Request) => {
+      const userId = req.auth?.user.id;
+      return userId ? `ai-user:${userId}` : `ai-ip:${ipKeyGenerator(req.ip ?? "127.0.0.1")}`;
+    },
+    handler: createJsonRateLimitHandler(
+      "Too many AI requests. Please wait a moment before starting another job.",
+    ),
+  });
+
+  const perBoardLimiter = rateLimit({
+    windowMs: config.aiRateLimitWindowMs,
+    max: config.aiRateLimitMaxPerBoard,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    keyGenerator: (req: Request) => `ai-board:${String(req.params.boardId ?? "unknown")}`,
+    handler: createJsonRateLimitHandler(
+      "This board has reached its AI request limit. Please try again shortly.",
+    ),
+  });
+
+  return {
+    perUserLimiter,
+    perBoardLimiter,
   };
 }

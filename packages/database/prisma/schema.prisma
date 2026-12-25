@@ -69,6 +69,35 @@ enum ActivityEventType {
   COMMENT_DELETED
   COMMENT_RESOLVED
   COMMENT_REOPENED
+  AI_JOB_CREATED
+  AI_JOB_CANCELLED
+  AI_JOB_APPLIED
+  AI_JOB_REJECTED
+}
+
+enum AiJobType {
+  SUMMARIZE_BOARD
+  EXTRACT_ACTION_ITEMS
+  CLUSTER_NOTES
+  GENERATE_DIAGRAM
+  DESIGN_CRITIQUE
+  DETECT_THEMES
+  BRAINSTORM_SUGGESTIONS
+}
+
+enum AiJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum AiJobDecision {
+  NONE
+  PENDING_REVIEW
+  APPLIED
+  REJECTED
 }
 
 model User {
@@ -101,6 +130,10 @@ model User {
   triggeredNotifications        Notification[]            @relation("NotificationActor")
   activityEventsAsActor         ActivityEvent[]           @relation("ActivityEventActor")
   activityEventsAsTarget        ActivityEvent[]           @relation("ActivityEventTargetUser")
+  requestedAiJobs               AiJob[]                   @relation("AiJobRequestedBy")
+  appliedAiJobs                 AiJob[]                   @relation("AiJobAppliedBy")
+  rejectedAiJobs                AiJob[]                   @relation("AiJobRejectedBy")
+  cancelledAiJobs               AiJob[]                   @relation("AiJobCancelledBy")
 
   @@map("users")
 }
@@ -192,6 +225,7 @@ model Board {
   comments          Comment[]
   notifications     Notification[]
   activityEvents    ActivityEvent[]
+  aiJobs            AiJob[]
 
   @@index([workspaceId, deletedAt, archivedAt])
   @@index([workspaceId, accessMode])
@@ -531,4 +565,59 @@ model ActivityEvent {
   @@index([boardId, createdAt])
   @@index([actorId, createdAt])
   @@map("activity_events")
+}
+
+/// Persistent asynchronous AI job records and validated proposal outputs.
+/// Raw AI output never mutates board_documents directly; approved results are
+/// applied atomically via packages/crdt after live permission & version checks.
+model AiJob {
+  id                  String        @id @default(cuid())
+  boardId             String
+  requestedById       String?
+  type                AiJobType
+  status              AiJobStatus   @default(QUEUED)
+  decision            AiJobDecision @default(NONE)
+  idempotencyKey      String?
+  applyIdempotencyKey String?
+  prompt              String?       @db.Text
+  selectedObjectIds   String[]      @default([])
+  baseBoardVersion    Int
+  baseStateVector     Bytes?
+  progressMessage     String?
+  bullmqJobId         String?
+  attempts            Int           @default(0)
+  maxAttempts         Int           @default(3)
+  result              Json?
+  proposedOperations  Json?
+  model               String?
+  promptTokens        Int?
+  completionTokens    Int?
+  totalTokens         Int?
+  errorCode           String?
+  errorMessage        String?
+  appliedVersion      Int?
+  appliedObjectIds    String[]      @default([])
+  appliedAt           DateTime?
+  appliedById         String?
+  rejectedAt          DateTime?
+  rejectedById        String?
+  rejectionReason     String?
+  cancelledAt         DateTime?
+  cancelledById       String?
+  startedAt           DateTime?
+  completedAt         DateTime?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  board       Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  requestedBy User? @relation("AiJobRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  appliedBy   User? @relation("AiJobAppliedBy", fields: [appliedById], references: [id], onDelete: SetNull)
+  rejectedBy  User? @relation("AiJobRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  cancelledBy User? @relation("AiJobCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+
+  @@unique([boardId, requestedById, idempotencyKey])
+  @@index([boardId, createdAt])
+  @@index([boardId, status])
+  @@index([requestedById, status])
+  @@map("ai_jobs")
 }

@@ -14,6 +14,7 @@ import type { AddressInfo } from "node:net";
 import { createApp } from "./app.js";
 import type { ApiConfig } from "./config/env.js";
 import { CompositeAccessRevocationNotifier } from "./lib/revocation.js";
+import { createAiJobQueue, type AiJobQueue } from "./services/ai-queue.js";
 import { AuthorizationService } from "./services/authorization.service.js";
 import {
   PrismaBoardDocumentPersistence,
@@ -26,6 +27,7 @@ export interface CreateMirroServerOptions {
   prisma: PrismaClient;
   config: ApiConfig;
   boardDocumentPersistence?: BoardDocumentPersistence;
+  aiQueue?: AiJobQueue;
   logger?: RealtimeLogger;
   enableRedis?: boolean;
   heartbeatIntervalMs?: number;
@@ -103,6 +105,7 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     }
   }
 
+  const aiQueue = options.aiQueue ?? createAiJobQueue(config.redisUrl, config.aiQueueName);
   const app = createApp({
     prisma,
     config,
@@ -111,6 +114,7 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     revocationNotifier,
     boardDocumentPersistence: persistence,
     documentChangeNotifier,
+    aiQueue,
   });
 
   const httpServer = createServer(app);
@@ -351,6 +355,7 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     },
     async close(): Promise<void> {
       await realtime.close();
+      await aiQueue.close();
       await new Promise<void>((resolve) => {
         if (!httpServer.listening) {
           resolve();

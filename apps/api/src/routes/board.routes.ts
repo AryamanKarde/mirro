@@ -24,11 +24,13 @@ import { z } from "zod";
 import { getAuthenticatedContext, getBoardPrincipal } from "../middleware/auth.js";
 import { getValidatedQuery, validateRequest } from "../middleware/validate.js";
 import type { ActivityService } from "../services/activity.service.js";
+import type { AiJobService } from "../services/ai-job.service.js";
 import type { BoardDocumentService } from "../services/board-document.service.js";
 import type { BoardService } from "../services/board.service.js";
 import type { CommentService } from "../services/comment.service.js";
 import type { InvitationService } from "../services/invitation.service.js";
 import type { WsTicketService } from "../services/ws-ticket.service.js";
+import { createAiRouter } from "./ai.routes.js";
 import { createCommentRouter } from "./comment.routes.js";
 
 const BoardParamsSchema = z.object({
@@ -73,6 +75,9 @@ export interface BoardRouterDeps {
   invitationService: InvitationService;
   commentService: CommentService;
   activityService: ActivityService;
+  aiJobService: AiJobService;
+  aiPerUserLimiter: RequestHandler;
+  aiPerBoardLimiter: RequestHandler;
   requireAuth: RequestHandler;
   requireBoardPrincipal: RequestHandler;
 }
@@ -86,6 +91,9 @@ export function createBoardRouter(deps: BoardRouterDeps): Router {
     invitationService,
     commentService,
     activityService,
+    aiJobService,
+    aiPerUserLimiter,
+    aiPerBoardLimiter,
     requireAuth,
     requireBoardPrincipal,
   } = deps;
@@ -700,6 +708,18 @@ export function createBoardRouter(deps: BoardRouterDeps): Router {
       commentService,
       requireAuth,
       requireBoardPrincipal,
+    }),
+  );
+
+  // ---- Asynchronous AI jobs & CRDT proposal review (authenticated users only) ----
+
+  router.use(
+    "/:boardId/ai",
+    createAiRouter({
+      aiJobService,
+      requireAuth,
+      perUserLimiter: aiPerUserLimiter,
+      perBoardLimiter: aiPerBoardLimiter,
     }),
   );
 

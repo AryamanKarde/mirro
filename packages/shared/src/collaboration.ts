@@ -224,6 +224,10 @@ export const ActivityEventTypeSchema = z.enum([
   "COMMENT_DELETED",
   "COMMENT_RESOLVED",
   "COMMENT_REOPENED",
+  "AI_JOB_CREATED",
+  "AI_JOB_CANCELLED",
+  "AI_JOB_APPLIED",
+  "AI_JOB_REJECTED",
 ]);
 export type ActivityEventType = z.infer<typeof ActivityEventTypeSchema>;
 

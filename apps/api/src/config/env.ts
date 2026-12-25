@@ -22,6 +22,13 @@ const EnvSchema = z.object({
   WS_MAX_PAYLOAD_BYTES: z.coerce.number().int().positive().default(1024 * 1024),
   WS_ALLOW_MISSING_ORIGIN: z.string().optional(),
   WS_COMPACTION_INTERVAL_MS: z.coerce.number().int().nonnegative().default(60_000),
+  AI_QUEUE_NAME: z.string().min(1).default("mirro-ai-jobs"),
+  AI_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  AI_RATE_LIMIT_MAX_PER_USER: z.coerce.number().int().positive().default(10),
+  AI_RATE_LIMIT_MAX_PER_BOARD: z.coerce.number().int().positive().default(30),
+  AI_MAX_ACTIVE_JOBS_PER_USER_BOARD: z.coerce.number().int().positive().default(3),
+  AI_JOB_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(5).default(3),
+  AI_JOB_BACKOFF_DELAY_MS: z.coerce.number().int().min(100).max(30_000).default(1500),
 });
 
 export interface ApiConfig {
@@ -47,6 +54,13 @@ export interface ApiConfig {
   wsMaxPayloadBytes: number;
   wsAllowMissingOrigin: boolean;
   wsCompactionIntervalMs: number;
+  aiQueueName: string;
+  aiRateLimitWindowMs: number;
+  aiRateLimitMaxPerUser: number;
+  aiRateLimitMaxPerBoard: number;
+  aiMaxActiveJobsPerUserBoard: number;
+  aiJobMaxAttempts: number;
+  aiJobBackoffDelayMs: number;
 }
 
 function parseOrigins(corsOrigin: string): string[] {
@@ -89,5 +103,12 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     wsMaxPayloadBytes: parsed.WS_MAX_PAYLOAD_BYTES,
     wsAllowMissingOrigin: allowMissingOrigin,
     wsCompactionIntervalMs: parsed.WS_COMPACTION_INTERVAL_MS,
+    aiQueueName: parsed.AI_QUEUE_NAME,
+    aiRateLimitWindowMs: parsed.AI_RATE_LIMIT_WINDOW_MS,
+    aiRateLimitMaxPerUser: parsed.AI_RATE_LIMIT_MAX_PER_USER,
+    aiRateLimitMaxPerBoard: parsed.AI_RATE_LIMIT_MAX_PER_BOARD,
+    aiMaxActiveJobsPerUserBoard: parsed.AI_MAX_ACTIVE_JOBS_PER_USER_BOARD,
+    aiJobMaxAttempts: parsed.AI_JOB_MAX_ATTEMPTS,
+    aiJobBackoffDelayMs: parsed.AI_JOB_BACKOFF_DELAY_MS,
   };
 }
