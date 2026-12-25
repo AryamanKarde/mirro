@@ -25,6 +25,7 @@ export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
       { label: "Text", keys: ["T"] },
       { label: "Connector", keys: ["L"] },
       { label: "Frame", keys: ["F"] },
+      { label: "Comment pin", keys: ["C"] },
     ],
   },
   {

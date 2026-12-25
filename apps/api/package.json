@@ -15,6 +15,7 @@
   "dependencies": {
     "@mirro/ai": "*",
     "@mirro/auth": "*",
+    "@mirro/canvas-engine": "*",
     "@mirro/crdt": "*",
     "@mirro/database": "*",
     "@mirro/permissions": "*",

@@ -46,12 +46,18 @@ export interface WorkspaceEntityLike {
 export interface BoardEntityLike {
   id: string;
   workspaceId: string;
+  workspace?: { name?: string; deletedAt?: Date | null } | null;
   title: string;
   description?: string | null;
   accessMode: "INHERIT" | "RESTRICTED";
   archivedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface BoardUserStateLike {
+  favoritedAt: Date | null;
+  lastOpenedAt: Date | null;
 }
 
 export interface ShareLinkEntityLike {
@@ -117,14 +123,24 @@ export function toWorkspaceSummary(
   };
 }
 
-export function toBoardSummary(board: BoardEntityLike): BoardSummary {
+export function toBoardSummary(
+  board: BoardEntityLike,
+  userState?: BoardUserStateLike | null,
+): BoardSummary {
   return {
     id: board.id,
     workspaceId: board.workspaceId,
+    ...(board.workspace?.name ? { workspaceName: board.workspace.name } : {}),
     title: board.title,
     description: board.description ?? null,
     accessMode: board.accessMode,
     archivedAt: board.archivedAt ? board.archivedAt.toISOString() : null,
+    ...(userState !== undefined
+      ? {
+          isFavorite: userState?.favoritedAt != null,
+          lastOpenedAt: userState?.lastOpenedAt ? userState.lastOpenedAt.toISOString() : null,
+        }
+      : {}),
     createdAt: board.createdAt.toISOString(),
     updatedAt: board.updatedAt.toISOString(),
   };

@@ -5,6 +5,7 @@ import { FrameIcon, LayoutSampleIcon, RectangleIcon, StickyNoteIcon, TextIcon } 
 export interface EmptyBoardStateProps {
   onQuickAdd: (tool: CreateToolType) => void;
   onLoadSampleBoard: () => void;
+  onOpenTemplates?: () => void;
   onOpenShortcuts: () => void;
 }
 
@@ -16,6 +17,7 @@ export interface EmptyBoardStateProps {
 function EmptyBoardStateComponent({
   onQuickAdd,
   onLoadSampleBoard,
+  onOpenTemplates,
   onOpenShortcuts,
 }: EmptyBoardStateProps) {
   return (
@@ -62,8 +64,18 @@ function EmptyBoardStateComponent({
         </div>
 
         <div className="empty-board-footer">
+          {onOpenTemplates && (
+            <>
+              <button type="button" className="empty-sample-link" onClick={onOpenTemplates}>
+                <LayoutSampleIcon />
+                <span>Browse templates</span>
+              </button>
+              <span className="empty-footer-dot" aria-hidden="true">
+                ·
+              </span>
+            </>
+          )}
           <button type="button" className="empty-sample-link" onClick={onLoadSampleBoard}>
-            <LayoutSampleIcon />
             <span>Load sample board</span>
           </button>
           <span className="empty-footer-dot" aria-hidden="true">

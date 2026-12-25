@@ -1,7 +1,6 @@
 import type { AiJobType } from "@mirro/shared";
 import OpenAI from "openai";
-import { zodResponseFormat } from "openai/helpers/zod";
-import type { z } from "zod";
+import { ZodError, z } from "zod";
 import { DEFAULT_AI_MODEL, DEFAULT_AI_REQUEST_TIMEOUT_MS } from "./constants.js";
 import { AiOutputValidationError } from "./validation.js";
 
@@ -51,6 +50,7 @@ export class AiExecutionError extends Error {
 
 export interface OpenAiStructuredProviderOptions {
   readonly apiKey: string | undefined;
+  readonly baseURL?: string | undefined;
   readonly model?: string;
   readonly timeoutMs?: number;
 }
@@ -106,6 +106,14 @@ export function classifyOpenAiError(error: unknown, signal?: AbortSignal): AiExe
   }
   if (error instanceof AiOutputValidationError) {
     return new AiExecutionError(error.code, error.message, false, { cause: error });
+  }
+  if (error instanceof ZodError) {
+    return new AiExecutionError(
+      "AI_INVALID_OUTPUT",
+      "Model output did not match the expected structured schema.",
+      false,
+      { cause: error },
+    );
   }
   if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
     return new AiExecutionError("AI_JOB_CANCELLED", "AI job was cancelled.", false, {
@@ -192,20 +200,73 @@ export function classifyOpenAiError(error: unknown, signal?: AbortSignal): AiExe
 
 /**
  * Creates an OpenAI SDK client when an API key is configured.
+ * Optionally accepts a custom `baseURL` for OpenAI-compatible providers
+ * (e.g., Google AI Studio: `https://generativelanguage.googleapis.com/v1beta/openai/`).
  * Returns null in local/scaffold environments without OPENAI_API_KEY.
  */
-export function createOpenAiClient(apiKey: string | undefined): OpenAI | null {
+export function createOpenAiClient(
+  apiKey: string | undefined,
+  baseURL?: string | undefined,
+): OpenAI | null {
   if (!apiKey || apiKey.trim().length === 0) {
     return null;
   }
 
+  const trimmedBaseUrl = baseURL?.trim();
   // Disable SDK internal retries so BullMQ owns retry/backoff/cancellation semantics.
-  return new OpenAI({ apiKey, maxRetries: 0 });
+  return new OpenAI({
+    apiKey,
+    ...(trimmedBaseUrl ? { baseURL: trimmedBaseUrl } : {}),
+    maxRetries: 0,
+  });
+}
+
+const GRAMMAR_BLOAT_KEYS = new Set([
+  "minLength",
+  "maxLength",
+  "minItems",
+  "maxItems",
+  "pattern",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+]);
+
+function stripGrammarConstraints(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(stripGrammarConstraints);
+  }
+  if (!node || typeof node !== "object") {
+    return node;
+  }
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (GRAMMAR_BLOAT_KEYS.has(key)) {
+      continue;
+    }
+    copy[key] = stripGrammarConstraints(value);
+  }
+  return copy;
 }
 
 /**
- * OpenAI Structured Outputs provider using Chat Completions `parse()` with strict
- * Zod-derived JSON Schema enforcement.
+ * Generates a strict structural JSON Schema (types, enums, required keys,
+ * `additionalProperties: false`) without combinatorial length/regex/bound
+ * constraints that cause constrained-decoding state explosions on providers
+ * like Google AI Studio / Gemini. Full strict Zod + semantic validation still
+ * runs server-side on every response via `validateAndNormalizeAiResult`.
+ */
+export function buildProviderJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const raw = z.toJSONSchema(schema) as Record<string, unknown>;
+  const cleaned = stripGrammarConstraints(raw) as Record<string, unknown>;
+  delete cleaned["$schema"];
+  return cleaned;
+}
+
+/**
+ * OpenAI-compatible Structured Outputs provider using Chat Completions with
+ * strict structural JSON Schema enforcement.
  */
 export class OpenAiStructuredProvider implements AiCompletionProvider {
   private readonly client: OpenAI | null;
@@ -213,7 +274,7 @@ export class OpenAiStructuredProvider implements AiCompletionProvider {
   private readonly timeoutMs: number;
 
   constructor(options: OpenAiStructuredProviderOptions) {
-    this.client = createOpenAiClient(options.apiKey);
+    this.client = createOpenAiClient(options.apiKey, options.baseURL);
     this.model = options.model?.trim() || DEFAULT_AI_MODEL;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_AI_REQUEST_TIMEOUT_MS;
   }
@@ -234,15 +295,22 @@ export class OpenAiStructuredProvider implements AiCompletionProvider {
     }
 
     try {
-      const responseFormat = zodResponseFormat(request.schema, request.schemaName);
-      const completion = await this.client.chat.completions.parse(
+      const jsonSchema = buildProviderJsonSchema(request.schema);
+      const completion = await this.client.chat.completions.create(
         {
           model: this.model,
           messages: [
             { role: "system", content: request.systemPrompt },
             { role: "user", content: request.userMessage },
           ],
-          response_format: responseFormat,
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: request.schemaName,
+              strict: true,
+              schema: jsonSchema,
+            },
+          },
           max_completion_tokens: request.maxOutputTokens,
         },
         {
@@ -263,16 +331,11 @@ export class OpenAiStructuredProvider implements AiCompletionProvider {
         );
       }
 
-      const rawParsed: unknown =
-        message.parsed !== null && message.parsed !== undefined
-          ? message.parsed
-          : message.content
-            ? JSON.parse(message.content)
-            : null;
-
-      if (rawParsed === null) {
+      if (!message.content || message.content.trim().length === 0) {
         throw new AiOutputValidationError("AI provider returned no structured output.");
       }
+
+      const rawParsed: unknown = JSON.parse(message.content);
 
       return {
         output: rawParsed as T,

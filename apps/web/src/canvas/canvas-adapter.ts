@@ -20,7 +20,8 @@ export type ToolMode =
   | "ellipse"
   | "text"
   | "connector"
-  | "frame";
+  | "frame"
+  | "comment";
 
 export interface ContextMenuRequest {
   readonly screenPoint: Point;
@@ -77,4 +78,5 @@ export interface BoardCanvasProps {
     connectionPatch?: ConnectorConnectionPatch,
   ) => void;
   onRequestContextMenu?: (request: ContextMenuRequest) => void;
+  onPlaceCommentPin?: (worldPoint: Point) => void;
 }

@@ -147,6 +147,15 @@ export function attachRealtimeWebSocketServer(
       documentStore: options.documentStore,
       authAdapter: options.authAdapter,
       logger,
+      ...(options.maxMessagesPerSecond !== undefined
+        ? { maxMessagesPerSecond: options.maxMessagesPerSecond }
+        : {}),
+      ...(options.maxAwarenessPerSecond !== undefined
+        ? { maxAwarenessPerSecond: options.maxAwarenessPerSecond }
+        : {}),
+      ...(options.maxBufferedBytes !== undefined
+        ? { maxBufferedBytes: options.maxBufferedBytes }
+        : {}),
       onPersistedUpdate: (targetBoardId, update, version, origin) => {
         if (!options.coordination) {
           return;
@@ -311,6 +320,7 @@ export function attachRealtimeWebSocketServer(
 
           ws.on("message", (data: RawData, isBinary: boolean) => {
             if (!isBinary) {
+              room.handleNonBinaryMessage(conn);
               return;
             }
             room.handleMessage(conn, toUint8Array(data));

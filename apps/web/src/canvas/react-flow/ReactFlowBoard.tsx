@@ -173,6 +173,7 @@ function ReactFlowBoardInner({
   onResizeObject,
   onResizeConnector,
   onRequestContextMenu,
+  onPlaceCommentPin,
 }: BoardCanvasProps) {
   const reactFlow = useReactFlow();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -904,7 +905,8 @@ function ReactFlowBoardInner({
   }, [clearTransientInteractions, finishGesture, hasActiveGesture, processGesturePointerMove]);
 
   const isHandPanActive = toolMode === "hand" || isSpacePressed;
-  const isCreateOverlayActive = isCreationTool(toolMode) && !isSpacePressed;
+  const isCommentMode = toolMode === "comment" && !isSpacePressed;
+  const isCreateOverlayActive = (isCreationTool(toolMode) || isCommentMode) && !isSpacePressed;
   const isSelectMode = toolMode === "select" && !isSpacePressed;
 
   const handleCommitObject = useCallback(
@@ -1211,7 +1213,19 @@ function ReactFlowBoardInner({
 
   const handleCreatePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!isCreationTool(toolMode) || event.button !== 0) {
+      if (event.button !== 0) {
+        return;
+      }
+      if (toolMode === "comment") {
+        event.preventDefault();
+        event.stopPropagation();
+        const localPoint = toLocalPoint(event.clientX, event.clientY);
+        if (localPoint && onPlaceCommentPin) {
+          onPlaceCommentPin(screenToWorld(localPoint, { ...currentViewportRef.current }));
+        }
+        return;
+      }
+      if (!isCreationTool(toolMode)) {
         return;
       }
       event.preventDefault();
@@ -1252,7 +1266,7 @@ function ReactFlowBoardInner({
 
       setDragCreation({ toolMode, startWorld: rawStartWorld, currentWorld: rawStartWorld, viewport });
     },
-    [store, toLocalPoint, toolMode, updateHoveredAttachment],
+    [onPlaceCommentPin, store, toLocalPoint, toolMode, updateHoveredAttachment],
   );
 
   const handleCreatePointerMove = useCallback(

@@ -37,6 +37,22 @@ export const AI_RESULT_SCHEMA_BY_TYPE: Readonly<Record<AiJobType, z.ZodType<AiJo
   BRAINSTORM_SUGGESTIONS: BrainstormSuggestionsResultSchema,
 };
 
+/**
+ * LLM-facing structured output schemas with the redundant discriminator `type`
+ * omitted. This avoids JSON Schema `const` keywords, which some OpenAI-compatible
+ * providers (such as Google AI Studio / Gemini) ignore during constrained decoding.
+ * The server attaches `type` before running strict `validateAndNormalizeAiResult`.
+ */
+export const AI_LLM_SCHEMA_BY_TYPE: Readonly<Record<AiJobType, z.ZodType>> = {
+  SUMMARIZE_BOARD: SummarizeBoardResultSchema.omit({ type: true }).strict(),
+  EXTRACT_ACTION_ITEMS: ExtractActionItemsResultSchema.omit({ type: true }).strict(),
+  CLUSTER_NOTES: ClusterNotesResultSchema.omit({ type: true }).strict(),
+  GENERATE_DIAGRAM: GenerateDiagramResultSchema.omit({ type: true }).strict(),
+  DESIGN_CRITIQUE: DesignCritiqueResultSchema.omit({ type: true }).strict(),
+  DETECT_THEMES: DetectThemesResultSchema.omit({ type: true }).strict(),
+  BRAINSTORM_SUGGESTIONS: BrainstormSuggestionsResultSchema.omit({ type: true }).strict(),
+};
+
 function filterKnownIds(ids: readonly string[], validIds: ReadonlySet<string>): string[] {
   const seen = new Set<string>();
   const result: string[] = [];

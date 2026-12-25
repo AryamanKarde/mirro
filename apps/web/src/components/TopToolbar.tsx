@@ -1,11 +1,14 @@
 import type { CollaboratorState, RealtimeConnectionStatus } from "@mirro/shared";
 import { memo, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
+import type { NetworkStatusResult } from "../collaboration/useNetworkStatus.js";
 import type { PersistenceStatus } from "../persistence/useBoardPersistence.js";
 import { CollaboratorPresenceBar } from "./CollaboratorPresenceBar.js";
 import {
+  CommentIcon,
   DownloadIcon,
   FitContentIcon,
+  HistoryIcon,
   KeyboardIcon,
   LayoutSampleIcon,
   MagnetIcon,
@@ -27,6 +30,10 @@ export interface TopToolbarProps {
   isShortcutsOpen: boolean;
   isAiPanelOpen?: boolean;
   aiActiveCount?: number;
+  isCommentsOpen?: boolean;
+  openCommentCount?: number;
+  isHistoryOpen?: boolean;
+  networkStatus?: NetworkStatusResult;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
@@ -48,6 +55,9 @@ export interface TopToolbarProps {
   onToggleMiniMap: () => void;
   onToggleShortcuts: () => void;
   onToggleAiPanel?: () => void;
+  onToggleComments?: () => void;
+  onToggleHistory?: () => void;
+  onOpenTemplates?: () => void;
   onFitToContent: () => void;
   onSelectAll: () => void;
   onExportBoard: () => void;
@@ -192,6 +202,10 @@ function TopToolbarComponent({
   isShortcutsOpen,
   isAiPanelOpen = false,
   aiActiveCount = 0,
+  isCommentsOpen = false,
+  openCommentCount = 0,
+  isHistoryOpen = false,
+  networkStatus,
   canUndo,
   canRedo,
   undoLabel,
@@ -213,6 +227,9 @@ function TopToolbarComponent({
   onToggleMiniMap,
   onToggleShortcuts,
   onToggleAiPanel,
+  onToggleComments,
+  onToggleHistory,
+  onOpenTemplates,
   onFitToContent,
   onSelectAll,
   onExportBoard,
@@ -345,6 +362,18 @@ function TopToolbarComponent({
           {badge.label}
         </span>
 
+        {networkStatus && (
+          <span
+            className={`network-pill is-${networkStatus.status}`}
+            title={networkStatus.detail}
+            aria-label={`Network status: ${networkStatus.label}`}
+            aria-live="polite"
+          >
+            <span className="network-pill-dot" aria-hidden="true" />
+            <span>{networkStatus.label}</span>
+          </span>
+        )}
+
         {storageMode === "server" && collaborators.length > 0 && (
           <CollaboratorPresenceBar collaborators={collaborators} />
         )}
@@ -472,7 +501,7 @@ function TopToolbarComponent({
                 <span className="dropdown-item-icon">
                   <DownloadIcon />
                 </span>
-                <span className="dropdown-item-label">Export board (JSON)</span>
+                <span className="dropdown-item-label">Export board (PNG/SVG/PDF/JSON)…</span>
               </button>
               <button
                 type="button"
@@ -489,6 +518,22 @@ function TopToolbarComponent({
                 <span className="dropdown-item-label">Import board (JSON)</span>
               </button>
               <div className="dropdown-divider" role="separator" />
+              {onOpenTemplates && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item"
+                  onClick={() => {
+                    onOpenTemplates();
+                    closeMenu();
+                  }}
+                >
+                  <span className="dropdown-item-icon">
+                    <LayoutSampleIcon />
+                  </span>
+                  <span className="dropdown-item-label">Templates…</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -530,6 +575,36 @@ function TopToolbarComponent({
       </header>
 
       <div className="hud-panel hud-top-right" role="toolbar" aria-label="Workspace preferences">
+        {onToggleComments && (
+          <TooltipButton
+            label={isCommentsOpen ? "Hide comments" : "Comments & threads"}
+            placement="bottom"
+            className={`tool-button-sm toolbar-badge-btn ${isCommentsOpen ? "is-active" : ""}`}
+            aria-pressed={isCommentsOpen}
+            onClick={onToggleComments}
+          >
+            <CommentIcon />
+            {openCommentCount > 0 && (
+              <span className="toolbar-count-badge" aria-label={`${openCommentCount} open threads`}>
+                {openCommentCount > 99 ? "99+" : openCommentCount}
+              </span>
+            )}
+          </TooltipButton>
+        )}
+        {onToggleHistory && (
+          <TooltipButton
+            label={isHistoryOpen ? "Hide history" : "History of changes"}
+            placement="bottom"
+            className={`tool-button-sm ${isHistoryOpen ? "is-active" : ""}`}
+            aria-pressed={isHistoryOpen}
+            onClick={onToggleHistory}
+          >
+            <HistoryIcon />
+          </TooltipButton>
+        )}
+        {(onToggleComments || onToggleHistory) && (
+          <span className="toolbar-divider" aria-hidden="true" />
+        )}
         {onToggleAiPanel && (
           <>
             <button

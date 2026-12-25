@@ -1,6 +1,7 @@
 import {
   DUPLICATE_OFFSET,
   buildObjectsByIdMap,
+  buildTemplateObjects,
   cloneObjectsForPaste,
   computeAlignUpdates,
   computeBringForwardUpdates,
@@ -36,7 +37,7 @@ import type {
 } from "@mirro/canvas-engine";
 import { createYjsBoardHistory, createYjsBoardStore } from "@mirro/crdt";
 import type { YjsBoardStore } from "@mirro/crdt";
-import type { AiJobType } from "@mirro/shared";
+import type { AiJobType, BoardTemplateId, BoardTemplateSummary, CommentSummary } from "@mirro/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   BoardViewportHandle,
@@ -49,18 +50,24 @@ import { cloneForClipboard, getPasteOffset } from "./canvas/interaction-state.js
 import type { ShortcutAction } from "./canvas/interactions.js";
 import { cycleGridMode, getNudgeDelta } from "./canvas/interactions.js";
 import { ReactFlowBoard } from "./canvas/react-flow/ReactFlowBoard.js";
+import { CommentPinsOverlay } from "./canvas/react-flow/CommentPinsOverlay.js";
 import { SAMPLE_BOARD_OBJECTS } from "./canvas/sample-board.js";
 import { createBoardTransientStore } from "./canvas/transient-store.js";
 import { useBoardKeyboardShortcuts } from "./canvas/useBoardKeyboardShortcuts.js";
 import { AiPanel } from "./components/AiPanel.js";
 import { CanvasToolbar } from "./components/CanvasToolbar.js";
+import { CommentsPanel, type CommentDraftAnchor } from "./components/CommentsPanel.js";
 import { ContextMenu } from "./components/ContextMenu.js";
 import type { ContextMenuState } from "./components/ContextMenu.js";
 import { EmptyBoardState } from "./components/EmptyBoardState.js";
+import { ExportModal } from "./components/ExportModal.js";
+import { HistoryPanel } from "./components/HistoryPanel.js";
 import { KeyboardShortcutsModal } from "./components/KeyboardShortcutsModal.js";
 import { MiniMapNavigator } from "./components/MiniMapNavigator.js";
 import { ObjectToolbar } from "./components/ObjectToolbar.js";
+import { OfflineBanner } from "./components/OfflineBanner.js";
 import { ServerBoardsModal } from "./components/ServerBoardsModal.js";
+import { TemplatePickerModal } from "./components/TemplatePickerModal.js";
 import { ToastNotice } from "./components/ToastNotice.js";
 import type { ToastMessage, ToastTone } from "./components/ToastNotice.js";
 import { TopToolbar } from "./components/TopToolbar.js";
@@ -68,7 +75,9 @@ import { ZoomControls } from "./components/ZoomControls.js";
 import { createMirroApiClient } from "./api/mirro-api-client.js";
 import { useAiJobs } from "./ai/useAiJobs.js";
 import { useBoardCollaboration } from "./collaboration/useBoardCollaboration.js";
-import { downloadBoardJson, readBoardJsonFile } from "./persistence/board-io.js";
+import { useNetworkStatus } from "./collaboration/useNetworkStatus.js";
+import { useBoardComments } from "./comments/useBoardComments.js";
+import { readBoardJsonFile } from "./persistence/board-io.js";
 import { createLocalBoardRepository } from "./persistence/local-board-repository.js";
 import { useBoardPersistence } from "./persistence/useBoardPersistence.js";
 import type { PersistenceStatus } from "./persistence/useBoardPersistence.js";
@@ -251,11 +260,24 @@ function BoardSessionView({
   onOpenBoardMode,
 }: BoardSessionViewProps) {
   const [isServerBoardsOpen, setIsServerBoardsOpen] = useState(false);
+  const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
+  const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isCommentsOpen, setIsCommentsOpen] = useState(false);
+  const [activeCommentThreadId, setActiveCommentThreadId] = useState<string | null>(null);
+  const [pendingCommentAnchor, setPendingCommentAnchor] = useState<CommentDraftAnchor | null>(null);
   const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
   const [preferredAiJobType, setPreferredAiJobType] = useState<AiJobType | null>(null);
-  const [aiPermissions, setAiPermissions] = useState<{ canGenerate: boolean; canApply: boolean }>({
-    canGenerate: false,
-    canApply: false,
+  const [boardCapabilities, setBoardCapabilities] = useState<{
+    canGenerateAi: boolean;
+    canApplyAi: boolean;
+    canExport: boolean;
+    canRestoreVersion: boolean;
+  }>({
+    canGenerateAi: false,
+    canApplyAi: false,
+    canExport: true,
+    canRestoreVersion: false,
   });
   const [serverBoardHydrated, setServerBoardHydrated] = useState<boolean>(
     () => activeServerBoardId === null,
@@ -364,14 +386,21 @@ function BoardSessionView({
       ({ access }) => {
         if (cancelled) return;
         const permSet = new Set(access.effectivePermissions);
-        setAiPermissions({
-          canGenerate: !access.isArchived && !access.isShareLink && permSet.has("ai.generate"),
-          canApply: !access.isArchived && !access.isShareLink && permSet.has("ai.apply"),
+        setBoardCapabilities({
+          canGenerateAi: !access.isArchived && !access.isShareLink && permSet.has("ai.generate"),
+          canApplyAi: !access.isArchived && !access.isShareLink && permSet.has("ai.apply"),
+          canExport: permSet.has("board.export"),
+          canRestoreVersion: !access.isArchived && !access.isShareLink && permSet.has("board.update"),
         });
       },
       () => {
         if (!cancelled) {
-          setAiPermissions({ canGenerate: false, canApply: false });
+          setBoardCapabilities({
+            canGenerateAi: false,
+            canApplyAi: false,
+            canExport: false,
+            canRestoreVersion: false,
+          });
         }
       },
     );
@@ -381,11 +410,39 @@ function BoardSessionView({
   }, [activeServerBoardId]);
 
   const handleToggleAiPanel = useCallback(() => {
-    setIsAiPanelOpen((open) => !open);
+    setIsAiPanelOpen((open) => {
+      if (!open) {
+        setIsCommentsOpen(false);
+        setIsHistoryOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const handleToggleComments = useCallback(() => {
+    setIsCommentsOpen((open) => {
+      if (!open) {
+        setIsAiPanelOpen(false);
+        setIsHistoryOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const handleToggleHistory = useCallback(() => {
+    setIsHistoryOpen((open) => {
+      if (!open) {
+        setIsAiPanelOpen(false);
+        setIsCommentsOpen(false);
+      }
+      return !open;
+    });
   }, []);
 
   const handleClusterWithAi = useCallback(() => {
     setPreferredAiJobType("CLUSTER_NOTES");
+    setIsCommentsOpen(false);
+    setIsHistoryOpen(false);
     setIsAiPanelOpen(true);
   }, []);
 
@@ -412,6 +469,12 @@ function BoardSessionView({
     onVersionRestored: handleVersionRestored,
   });
   const collabSnapshot = collaboration.snapshot;
+  const networkStatus = useNetworkStatus(Boolean(activeServerBoardId), collabSnapshot.status);
+  const boardComments = useBoardComments({
+    apiClient: DEFAULT_API_CLIENT,
+    boardId: activeServerBoardId,
+    enabled: Boolean(activeServerBoardId && serverBoardHydrated),
+  });
 
   // Load board metadata & authorize before opening the live Yjs WebSocket session.
   useEffect(() => {
@@ -436,6 +499,9 @@ function BoardSessionView({
         setServerBoardHydrated(true);
         persistence.markSynced(baseStore.getSnapshot().version, doc.meta.updatedAt);
         scheduleFitToContent();
+        if (DEFAULT_API_CLIENT.hasAuth()) {
+          void DEFAULT_API_CLIENT.recordBoardVisit(activeServerBoardId).catch(() => {});
+        }
       },
       (err: unknown) => {
         if (cancelled) {
@@ -571,16 +637,107 @@ function BoardSessionView({
   }, [history, scheduleFitToContent, store]);
 
   const handleExportBoard = useCallback(() => {
-    try {
-      const filename = downloadBoardJson(baseStore.getSnapshot());
-      showToast("success", `Exported ${filename}`);
-    } catch (error) {
-      showToast(
-        "error",
-        error instanceof Error ? `Export failed: ${error.message}` : "Export failed.",
-      );
-    }
-  }, [baseStore, showToast]);
+    setIsExportOpen(true);
+  }, []);
+
+  const handleApplyTemplate = useCallback(
+    (templateId: BoardTemplateId, mode: "append" | "replace") => {
+      const existing = store.getObjects();
+      const offsetX = mode === "append" && existing.length > 0 ? 120 : 0;
+      const offsetY = mode === "append" && existing.length > 0 ? 80 : 0;
+      const idPrefix = `${templateId}-${Math.random().toString(36).slice(2, 8)}`;
+      const templateObjects = buildTemplateObjects(templateId, {
+        idPrefix,
+        offsetX,
+        offsetY,
+        updatedBy: "local-user",
+      });
+      history.transaction(`Insert ${templateId.replace("_", " ")} template`, () => {
+        if (mode === "replace") {
+          store.replaceObjects(templateObjects);
+        } else {
+          store.addObjects(templateObjects);
+        }
+      });
+      setSelectedObjectIds([]);
+      setEditingObjectId(null);
+      setToolMode("select");
+      showToast("success", `Inserted ${templateObjects.length} template objects.`);
+      scheduleFitToContent();
+    },
+    [history, scheduleFitToContent, showToast, store],
+  );
+
+  const handleCreateBoardFromTemplate = useCallback(
+    async (template: BoardTemplateSummary) => {
+      if (!DEFAULT_API_CLIENT.hasAuth()) {
+        handleApplyTemplate(template.id, "replace");
+        return;
+      }
+      try {
+        const wsRes = await DEFAULT_API_CLIENT.listWorkspaces(1, 1);
+        const wsId =
+          wsRes.workspaces[0]?.id ??
+          (await DEFAULT_API_CLIENT.createWorkspace("My Workspace")).workspace.id;
+        const created = await DEFAULT_API_CLIENT.createBoard(wsId, {
+          title: template.defaultTitle,
+          templateId: template.id,
+        });
+        showToast("success", `Created "${created.board.title}" from template`);
+        onOpenBoardMode(created.board.id);
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error ? err.message : "Failed to create board from template.",
+        );
+      }
+    },
+    [handleApplyTemplate, onOpenBoardMode, showToast],
+  );
+
+  const handlePlaceCommentPin = useCallback((worldPoint: Point) => {
+    setPendingCommentAnchor({ position: worldPoint });
+    setActiveCommentThreadId(null);
+    setIsAiPanelOpen(false);
+    setIsHistoryOpen(false);
+    setIsCommentsOpen(true);
+    setToolMode("select");
+  }, []);
+
+  const handleAddCommentForObject = useCallback((obj: BoardObject) => {
+    const label =
+      obj.type === "frame"
+        ? obj.title || "frame"
+        : obj.type === "sticky_note" || obj.type === "text" || obj.type === "shape"
+          ? (obj.text ?? obj.type).slice(0, 28) || obj.type
+          : obj.type;
+    setPendingCommentAnchor({ objectId: obj.id, objectLabel: label });
+    setActiveCommentThreadId(null);
+    setIsAiPanelOpen(false);
+    setIsHistoryOpen(false);
+    setIsCommentsOpen(true);
+  }, []);
+
+  const handleJumpToComment = useCallback(
+    (comment: CommentSummary) => {
+      if (comment.objectId) {
+        const target = store.getObjectById(comment.objectId);
+        if (target) {
+          const bounds = getBoardObjectBounds(target);
+          viewportRef.current?.panToWorld(
+            { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
+            true,
+          );
+          setSelectedObjectIds([target.id]);
+          return;
+        }
+      }
+      if (comment.position) {
+        viewportRef.current?.panToWorld(comment.position, true);
+      }
+    },
+    [store],
+  );
 
   const handleImportBoardFile = useCallback(
     async (file: File) => {
@@ -1048,6 +1205,9 @@ function BoardSessionView({
         case "tool_frame":
           handleToolModeChange("frame");
           break;
+        case "tool_comment":
+          handleToolModeChange("comment");
+          break;
         case "toggle_shortcuts_help":
           setIsShortcutsOpen((open) => !open);
           break;
@@ -1195,12 +1355,34 @@ function BoardSessionView({
         onResizeObject={handleResizeObject}
         onResizeConnector={handleResizeConnector}
         onRequestContextMenu={handleRequestContextMenu}
+        onPlaceCommentPin={handlePlaceCommentPin}
+      />
+
+      {activeServerBoardId && boardComments.comments.length > 0 && (
+        <CommentPinsOverlay
+          comments={boardComments.comments}
+          objects={snapshot.objects}
+          transientStore={transientStore}
+          activeThreadId={activeCommentThreadId}
+          onSelectThread={(threadId) => {
+            setActiveCommentThreadId(threadId);
+            setIsAiPanelOpen(false);
+            setIsHistoryOpen(false);
+            setIsCommentsOpen(true);
+          }}
+        />
+      )}
+
+      <OfflineBanner
+        networkStatus={networkStatus}
+        onRetry={activeServerBoardId ? collaboration.reconnect : undefined}
       />
 
       {snapshot.objects.length === 0 && (
         <EmptyBoardState
           onQuickAdd={handleQuickAddCenter}
           onLoadSampleBoard={handleLoadSampleBoard}
+          onOpenTemplates={() => setIsTemplatesOpen(true)}
           onOpenShortcuts={handleToggleShortcuts}
         />
       )}
@@ -1214,6 +1396,10 @@ function BoardSessionView({
           isShortcutsOpen={isShortcutsOpen}
           isAiPanelOpen={isAiPanelOpen}
           aiActiveCount={aiJobs.activeCount}
+          isCommentsOpen={isCommentsOpen}
+          openCommentCount={boardComments.openThreadCount}
+          isHistoryOpen={isHistoryOpen}
+          networkStatus={networkStatus}
           canUndo={historyState.canUndo}
           canRedo={historyState.canRedo}
           undoLabel={historyState.undoLabel}
@@ -1235,6 +1421,9 @@ function BoardSessionView({
           onToggleMiniMap={handleToggleMiniMap}
           onToggleShortcuts={handleToggleShortcuts}
           onToggleAiPanel={handleToggleAiPanel}
+          onToggleComments={handleToggleComments}
+          onToggleHistory={handleToggleHistory}
+          onOpenTemplates={() => setIsTemplatesOpen(true)}
           onFitToContent={handleFitToContent}
           onSelectAll={handleSelectAll}
           onExportBoard={handleExportBoard}
@@ -1267,8 +1456,11 @@ function BoardSessionView({
             onToggleLock={handleToggleLock}
             onDelete={handleDeleteSelected}
             onStartEdit={handleStartEdit}
-            {...(activeServerBoardId && aiPermissions.canGenerate
+            {...(activeServerBoardId && boardCapabilities.canGenerateAi
               ? { onClusterWithAi: handleClusterWithAi }
+              : {})}
+            {...(activeServerBoardId
+              ? { onAddCommentForObject: handleAddCommentForObject }
               : {})}
           />
         )}
@@ -1276,8 +1468,8 @@ function BoardSessionView({
         <AiPanel
           isOpen={isAiPanelOpen}
           isServerBoard={Boolean(activeServerBoardId)}
-          canGenerate={aiPermissions.canGenerate}
-          canApply={aiPermissions.canApply}
+          canGenerate={boardCapabilities.canGenerateAi}
+          canApply={boardCapabilities.canApplyAi}
           selectedObjectIds={validSelectedIds}
           preferredJobType={preferredAiJobType}
           controller={aiJobs}
@@ -1286,6 +1478,50 @@ function BoardSessionView({
             setIsAiPanelOpen(false);
             setIsServerBoardsOpen(true);
           }}
+        />
+
+        <CommentsPanel
+          isOpen={isCommentsOpen}
+          isServerBoard={Boolean(activeServerBoardId)}
+          comments={boardComments.comments}
+          collaborators={boardComments.collaborators}
+          filter={boardComments.filter}
+          loading={boardComments.loading}
+          error={boardComments.error}
+          canComment={boardComments.canComment}
+          canResolve={boardComments.canResolve}
+          currentUserId={boardComments.currentUserId}
+          activeThreadId={activeCommentThreadId}
+          pendingAnchor={pendingCommentAnchor}
+          onClearPendingAnchor={() => setPendingCommentAnchor(null)}
+          onFilterChange={boardComments.setFilter}
+          onSelectThread={setActiveCommentThreadId}
+          onJumpToComment={handleJumpToComment}
+          onCreateComment={boardComments.createComment}
+          onUpdateComment={boardComments.updateComment}
+          onDeleteComment={boardComments.deleteComment}
+          onResolveComment={boardComments.resolveComment}
+          onReopenComment={boardComments.reopenComment}
+          onOpenBoards={() => {
+            setIsCommentsOpen(false);
+            setIsServerBoardsOpen(true);
+          }}
+          onClose={() => setIsCommentsOpen(false)}
+        />
+
+        <HistoryPanel
+          isOpen={isHistoryOpen}
+          isServerBoard={Boolean(activeServerBoardId)}
+          boardId={activeServerBoardId}
+          apiClient={DEFAULT_API_CLIENT}
+          canRestore={boardCapabilities.canRestoreVersion}
+          undoLabel={historyState.undoLabel}
+          redoLabel={historyState.redoLabel}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onVersionRestored={() => history.clear()}
+          onClose={() => setIsHistoryOpen(false)}
+          onNotify={showToast}
         />
 
         {isMiniMapOpen && (
@@ -1341,6 +1577,23 @@ function BoardSessionView({
       />
 
       <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={handleCloseShortcuts} />
+
+      <TemplatePickerModal
+        isOpen={isTemplatesOpen}
+        isServerBoard={Boolean(activeServerBoardId)}
+        onClose={() => setIsTemplatesOpen(false)}
+        onApplyTemplate={handleApplyTemplate}
+        onCreateBoardFromTemplate={(tpl) => void handleCreateBoardFromTemplate(tpl)}
+      />
+
+      <ExportModal
+        isOpen={isExportOpen}
+        snapshot={snapshot}
+        selectedIds={validSelectedIds}
+        canExport={!activeServerBoardId || boardCapabilities.canExport}
+        onClose={() => setIsExportOpen(false)}
+        onNotify={showToast}
+      />
 
       <ServerBoardsModal
         isOpen={isServerBoardsOpen}

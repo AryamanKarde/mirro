@@ -2,6 +2,7 @@ import { z } from "zod";
 import { EmailSchema, PublicUserSchema } from "./auth.js";
 import { BoardMetaSchema, BoardObjectSchema } from "./board.js";
 import { PaginationQuerySchema } from "./pagination.js";
+import { BoardTemplateIdSchema } from "./templates.js";
 import {
   BoardAccessModeSchema,
   BoardRoleSchema,
@@ -72,6 +73,7 @@ export const CreateBoardMetadataRequestSchema = z.object({
   title: BoardTitleSchema,
   description: BoardDescriptionSchema.nullable().optional(),
   accessMode: BoardAccessModeSchema.default("INHERIT"),
+  templateId: BoardTemplateIdSchema.optional(),
 });
 export type CreateBoardMetadataRequest = z.infer<typeof CreateBoardMetadataRequestSchema>;
 
@@ -103,13 +105,24 @@ export const DuplicateBoardRequestSchema = z.object({
 });
 export type DuplicateBoardRequest = z.infer<typeof DuplicateBoardRequestSchema>;
 
+export const MoveBoardRequestSchema = z.object({
+  targetWorkspaceId: z.string().min(1),
+});
+export type MoveBoardRequest = z.infer<typeof MoveBoardRequestSchema>;
+
 export const BoardArchiveFilterSchema = z.enum(["false", "true", "all"]).default("false");
 export type BoardArchiveFilter = z.infer<typeof BoardArchiveFilterSchema>;
+
+export const BoardSortSchema = z.enum(["updated", "recent", "title", "created"]).default("updated");
+export type BoardSort = z.infer<typeof BoardSortSchema>;
 
 export const BoardListQuerySchema = PaginationQuerySchema.extend({
   archived: BoardArchiveFilterSchema,
   workspaceId: z.string().min(1).optional(),
   search: z.string().trim().max(160).optional(),
+  favorite: z.enum(["true", "false"]).optional(),
+  recent: z.enum(["true", "false"]).optional(),
+  sort: BoardSortSchema,
 });
 export type BoardListQuery = z.infer<typeof BoardListQuerySchema>;
 
@@ -304,10 +317,13 @@ export type WorkspaceMemberSummary = z.infer<typeof WorkspaceMemberSummarySchema
 export const BoardSummarySchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
+  workspaceName: z.string().min(1).optional(),
   title: z.string().min(1),
   description: z.string().nullable().optional(),
   accessMode: BoardAccessModeSchema,
   archivedAt: z.string().datetime().nullable().optional(),
+  isFavorite: z.boolean().optional(),
+  lastOpenedAt: z.string().datetime().nullable().optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
@@ -375,6 +391,20 @@ export const AccessRevocationEventSchema = z.discriminatedUnion("type", [
     workspaceId: z.string().min(1),
     boardId: z.string().min(1),
     accessMode: BoardAccessModeSchema,
+    occurredAt: z.string().datetime(),
+  }),
+  z.object({
+    type: z.literal("board_archive_changed"),
+    workspaceId: z.string().min(1),
+    boardId: z.string().min(1),
+    isArchived: z.boolean(),
+    occurredAt: z.string().datetime(),
+  }),
+  z.object({
+    type: z.literal("board_moved"),
+    previousWorkspaceId: z.string().min(1),
+    workspaceId: z.string().min(1),
+    boardId: z.string().min(1),
     occurredAt: z.string().datetime(),
   }),
   z.object({

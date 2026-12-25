@@ -9,7 +9,7 @@ import {
   type AiUsageMetrics,
 } from "./provider.js";
 import {
-  AI_RESULT_SCHEMA_BY_TYPE,
+  AI_LLM_SCHEMA_BY_TYPE,
   AiOutputValidationError,
   validateAndNormalizeAiResult,
 } from "./validation.js";
@@ -164,7 +164,7 @@ export async function executeAiJob(input: {
       type: claimed.type,
       systemPrompt: promptSpec.systemPrompt,
       userMessage,
-      schema: AI_RESULT_SCHEMA_BY_TYPE[claimed.type],
+      schema: AI_LLM_SCHEMA_BY_TYPE[claimed.type],
       schemaName: claimed.type.toLowerCase(),
       maxOutputTokens: promptSpec.maxOutputTokens,
       ...(signal ? { signal } : {}),
@@ -175,9 +175,15 @@ export async function executeAiJob(input: {
     }
 
     await ports.reportProgress(jobId, "Validating structured output…");
+    // Attach the authoritative job type when the LLM-facing schema omits it;
+    // an explicit wrong `type` returned by a provider still fails validation.
+    const candidateOutput =
+      completion.output && typeof completion.output === "object" && !Array.isArray(completion.output)
+        ? { type: claimed.type, ...(completion.output as Record<string, unknown>) }
+        : completion.output;
     const validatedResult = validateAndNormalizeAiResult(
       claimed.type,
-      completion.output,
+      candidateOutput,
       context,
     );
     const proposedOperations = summarizeProposedOperations(validatedResult, objects);

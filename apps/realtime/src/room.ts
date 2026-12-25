@@ -30,20 +30,53 @@ const WS_OPEN = 1;
 const MAX_AWARENESS_SELECTED_IDS = 500;
 const WS_CLOSE_PERMISSION_REVOKED = 4403;
 const WS_CLOSE_SESSION_REVOKED = 4401;
+const WS_CLOSE_RATE_LIMITED = 4429;
+const WS_CLOSE_UNSUPPORTED_DATA = 1003;
+const DEFAULT_MAX_MESSAGES_PER_SECOND = 40;
+const DEFAULT_MAX_AWARENESS_PER_SECOND = 30;
+const DEFAULT_MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+const MAX_NON_BINARY_STRIKES = 3;
+const MAX_RATE_LIMIT_STRIKES = 10;
+
+interface TokenBucketState {
+  tokens: number;
+  lastRefillMs: number;
+}
+
+function consumeToken(bucket: TokenBucketState, ratePerSec: number, nowMs: number): boolean {
+  const burst = Math.max(ratePerSec * 2, 10);
+  const elapsedSec = Math.max(0, (nowMs - bucket.lastRefillMs) / 1000);
+  if (elapsedSec > 0) {
+    bucket.tokens = Math.min(burst, bucket.tokens + elapsedSec * ratePerSec);
+    bucket.lastRefillMs = nowMs;
+  }
+  if (bucket.tokens < 1) {
+    return false;
+  }
+  bucket.tokens -= 1;
+  return true;
+}
 
 export interface RoomConnection {
   readonly ws: WebSocket;
   readonly ctx: RealtimeConnectionContext;
   readonly controlledClientIds: Set<number>;
+  readonly syncBucket: TokenBucketState;
+  readonly awarenessBucket: TokenBucketState;
+  rateLimitStrikes: number;
+  nonBinaryStrikes: number;
   isAlive: boolean;
 }
 
 export interface BoardRoomDeps {
   readonly boardId: string;
-  readonly workspaceId: string;
+  workspaceId: string;
   readonly documentStore: RealtimeDocumentStore;
   readonly authAdapter: RealtimeAuthAdapter;
   readonly logger: RealtimeLogger;
+  readonly maxMessagesPerSecond?: number;
+  readonly maxAwarenessPerSecond?: number;
+  readonly maxBufferedBytes?: number;
   readonly onPersistedUpdate?: (
     boardId: string,
     update: Uint8Array,
@@ -60,10 +93,26 @@ function encodeMetaMessage(message: RealtimeMetaMessage): Uint8Array {
   return encoding.toUint8Array(encoder);
 }
 
-function sendBinary(ws: WebSocket, payload: Uint8Array): void {
-  if (ws.readyState === WS_OPEN) {
-    ws.send(payload);
+function sendBinary(
+  ws: WebSocket,
+  payload: Uint8Array,
+  options?: { maxBufferedBytes?: number; droppable?: boolean; onStalled?: () => void },
+): void {
+  if (ws.readyState !== WS_OPEN) {
+    return;
   }
+  const maxBuffered = options?.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+  if (ws.bufferedAmount > maxBuffered) {
+    if (options?.droppable) {
+      return;
+    }
+    options?.onStalled?.();
+    return;
+  }
+  if (options?.droppable && ws.bufferedAmount > maxBuffered * 0.5) {
+    return;
+  }
+  ws.send(payload);
 }
 
 function sendMeta(ws: WebSocket, message: RealtimeMetaMessage): void {
@@ -109,13 +158,16 @@ function sanitizeSelectedIds(value: unknown): string[] {
  */
 export class BoardRoom {
   readonly boardId: string;
-  readonly workspaceId: string;
+  workspaceId: string;
   readonly doc: Y.Doc;
   readonly awareness: awarenessProtocol.Awareness;
 
   private readonly documentStore: RealtimeDocumentStore;
   private readonly authAdapter: RealtimeAuthAdapter;
   private readonly logger: RealtimeLogger;
+  private readonly maxMessagesPerSecond: number;
+  private readonly maxAwarenessPerSecond: number;
+  private readonly maxBufferedBytes: number;
   private readonly onPersistedUpdate: BoardRoomDeps["onPersistedUpdate"];
   private readonly onEmpty: BoardRoomDeps["onEmpty"];
 
@@ -125,6 +177,21 @@ export class BoardRoom {
   private writeChain: Promise<void> = Promise.resolve();
   private lastActivityAt = Date.now();
   private destroyed = false;
+
+  private sendWithBackpressure(conn: RoomConnection, payload: Uint8Array, droppable = false): void {
+    sendBinary(conn.ws, payload, {
+      maxBufferedBytes: this.maxBufferedBytes,
+      droppable,
+      onStalled: () => {
+        this.logger.warn("[realtime] Terminating slow/stalled WebSocket client (backpressure)", {
+          boardId: this.boardId,
+          bufferedAmount: conn.ws.bufferedAmount,
+        });
+        this.removeConnection(conn);
+        conn.ws.terminate();
+      },
+    });
+  }
 
   private readonly handleDocUpdate = (update: Uint8Array, origin: unknown) => {
     if (this.destroyed || origin === TRANSACTION_ORIGINS.HYDRATE) {
@@ -136,8 +203,8 @@ export class BoardRoom {
     syncProtocol.writeUpdate(encoder, update);
     const payload = encoding.toUint8Array(encoder);
 
-    for (const conn of this.connections) {
-      sendBinary(conn.ws, payload);
+    for (const conn of Array.from(this.connections)) {
+      this.sendWithBackpressure(conn, payload, false);
     }
   };
 
@@ -160,11 +227,12 @@ export class BoardRoom {
     );
     const payload = encoding.toUint8Array(encoder);
 
-    for (const conn of this.connections) {
+    for (const conn of Array.from(this.connections)) {
       if (origin === conn) {
         continue;
       }
-      sendBinary(conn.ws, payload);
+      // Ephemeral cursor/presence updates are safely droppable under congestion.
+      this.sendWithBackpressure(conn, payload, true);
     }
   };
 
@@ -174,6 +242,9 @@ export class BoardRoom {
     this.documentStore = deps.documentStore;
     this.authAdapter = deps.authAdapter;
     this.logger = deps.logger;
+    this.maxMessagesPerSecond = deps.maxMessagesPerSecond ?? DEFAULT_MAX_MESSAGES_PER_SECOND;
+    this.maxAwarenessPerSecond = deps.maxAwarenessPerSecond ?? DEFAULT_MAX_AWARENESS_PER_SECOND;
+    this.maxBufferedBytes = deps.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
     this.onPersistedUpdate = deps.onPersistedUpdate;
     this.onEmpty = deps.onEmpty;
     this.doc = doc;
@@ -227,14 +298,19 @@ export class BoardRoom {
   }
 
   addConnection(ws: WebSocket, ctx: RealtimeConnectionContext): RoomConnection {
+    const now = Date.now();
     const conn: RoomConnection = {
       ws,
       ctx,
       controlledClientIds: new Set<number>(),
+      syncBucket: { tokens: this.maxMessagesPerSecond * 2, lastRefillMs: now },
+      awarenessBucket: { tokens: this.maxAwarenessPerSecond * 2, lastRefillMs: now },
+      rateLimitStrikes: 0,
+      nonBinaryStrikes: 0,
       isAlive: true,
     };
     this.connections.add(conn);
-    this.lastActivityAt = Date.now();
+    this.lastActivityAt = now;
 
     // 1. Send metadata handshake containing server-verified user & permissions
     sendMeta(ws, {
@@ -290,11 +366,25 @@ export class BoardRoom {
     }
   }
 
+  handleNonBinaryMessage(conn: RoomConnection): void {
+    conn.nonBinaryStrikes += 1;
+    sendMeta(conn.ws, {
+      type: "error",
+      code: "INVALID_MESSAGE_TYPE",
+      message: "Binary Yjs protocol frames are required.",
+    });
+    if (conn.nonBinaryStrikes >= MAX_NON_BINARY_STRIKES) {
+      this.removeConnection(conn);
+      conn.ws.close(WS_CLOSE_UNSUPPORTED_DATA, "Non-binary frames rejected");
+    }
+  }
+
   handleMessage(conn: RoomConnection, rawData: Uint8Array): void {
     if (this.destroyed || rawData.byteLength === 0) {
       return;
     }
-    this.lastActivityAt = Date.now();
+    const now = Date.now();
+    this.lastActivityAt = now;
 
     let decoder: decoding.Decoder;
     try {
@@ -303,9 +393,27 @@ export class BoardRoom {
 
       switch (messageType) {
         case WS_MESSAGE_TYPE.SYNC:
+          if (!consumeToken(conn.syncBucket, this.maxMessagesPerSecond, now)) {
+            conn.rateLimitStrikes += 1;
+            sendMeta(conn.ws, {
+              type: "error",
+              code: "RATE_LIMITED",
+              message: "Sync update rate limit exceeded. Slow down briefly.",
+            });
+            if (conn.rateLimitStrikes >= MAX_RATE_LIMIT_STRIKES) {
+              this.removeConnection(conn);
+              conn.ws.close(WS_CLOSE_RATE_LIMITED, "Rate limit exceeded");
+            }
+            return;
+          }
+          conn.rateLimitStrikes = Math.max(0, conn.rateLimitStrikes - 1);
           this.handleSyncMessage(conn, decoder);
           break;
         case WS_MESSAGE_TYPE.AWARENESS:
+          if (!consumeToken(conn.awarenessBucket, this.maxAwarenessPerSecond, now)) {
+            // Silently drop excess ephemeral cursor/presence frames to preserve responsiveness.
+            return;
+          }
           this.handleIncomingAwareness(conn, decoding.readVarUint8Array(decoder));
           break;
         default:
@@ -703,6 +811,15 @@ export class BoardRoom {
         }
       } else if (event.type === "board_access_mode_changed") {
         if (event.boardId === this.boardId) {
+          impacted.push(conn);
+        }
+      } else if (event.type === "board_archive_changed") {
+        if (event.boardId === this.boardId) {
+          impacted.push(conn);
+        }
+      } else if (event.type === "board_moved") {
+        if (event.boardId === this.boardId) {
+          this.workspaceId = event.workspaceId;
           impacted.push(conn);
         }
       } else if (event.type === "board_grant_removed") {

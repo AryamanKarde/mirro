@@ -4,7 +4,7 @@ import {
   signShareLinkToken,
   type BoardPrincipal,
 } from "@mirro/auth";
-import type { PrismaClient } from "@mirro/database";
+import type { Prisma, PrismaClient } from "@mirro/database";
 import { evaluateBoardAccess, unionPermissionSets } from "@mirro/permissions";
 import type {
   BoardCollaboratorSummary,
@@ -62,6 +62,7 @@ export interface BoardServiceDeps {
 const BOARD_SELECT = {
   id: true,
   workspaceId: true,
+  workspace: { select: { name: true } },
   title: true,
   description: true,
   accessMode: true,
@@ -74,6 +75,7 @@ const DEFAULT_BOARD_LIST_QUERY: BoardListQuery = {
   page: DEFAULT_PAGE,
   limit: DEFAULT_PAGE_LIMIT,
   archived: "false",
+  sort: "updated",
 };
 
 const DEFAULT_PAGINATION: PaginationQuery = {
@@ -81,6 +83,75 @@ const DEFAULT_PAGINATION: PaginationQuery = {
   limit: DEFAULT_PAGE_LIMIT,
 };
 
+function buildBoardSearchWhere(search?: string): Prisma.BoardWhereInput {
+  if (!search) {
+    return {};
+  }
+  return {
+    OR: [
+      { title: { contains: search, mode: "insensitive" } },
+      { description: { contains: search, mode: "insensitive" } },
+    ],
+  };
+}
+
+function buildBoardUserStateWhere(
+  userId: string,
+  query: BoardListQuery,
+): Prisma.BoardWhereInput {
+  const filters: Prisma.BoardWhereInput[] = [];
+  if (query.favorite === "true") {
+    filters.push({
+      userBoardStates: { some: { userId, favoritedAt: { not: null } } },
+    });
+  } else if (query.favorite === "false") {
+    filters.push({
+      NOT: { userBoardStates: { some: { userId, favoritedAt: { not: null } } } },
+    });
+  }
+  if (query.recent === "true") {
+    filters.push({
+      userBoardStates: { some: { userId, lastOpenedAt: { not: null } } },
+    });
+  }
+  return filters.length > 0 ? { AND: filters } : {};
+}
+
+function sortBoardSummaries(
+  boards: BoardSummary[],
+  sort: BoardListQuery["sort"],
+): BoardSummary[] {
+  if (sort === "recent") {
+    return boards.sort((a, b) => {
+      const aTime = a.lastOpenedAt ? Date.parse(a.lastOpenedAt) : 0;
+      const bTime = b.lastOpenedAt ? Date.parse(b.lastOpenedAt) : 0;
+      if (bTime !== aTime) {
+        return bTime - aTime;
+      }
+      return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+    });
+  }
+  if (sort === "title") {
+    return boards.sort((a, b) => a.title.localeCompare(b.title));
+  }
+  if (sort === "created") {
+    return boards.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+  return boards;
+}
+
+function buildBoardOrderBy(
+  sort: BoardListQuery["sort"],
+): Prisma.BoardOrderByWithRelationInput[] {
+  switch (sort) {
+    case "title":
+      return [{ title: "asc" }, { updatedAt: "desc" }];
+    case "created":
+      return [{ createdAt: "desc" }, { id: "desc" }];
+    default:
+      return [{ updatedAt: "desc" }, { createdAt: "desc" }];
+  }
+}
 function buildArchivedWhereClause(archived: BoardListQuery["archived"]) {
   if (archived === "true") {
     return { archivedAt: { not: null } };
@@ -150,7 +221,16 @@ export class BoardService {
         select: BOARD_SELECT,
       });
 
-      await this.boardDocumentService.initializeForBoard(created.id, userId, tx);
+      if (input.templateId) {
+        await this.boardDocumentService.initializeForBoardWithTemplate(
+          created.id,
+          input.templateId,
+          userId,
+          tx,
+        );
+      } else {
+        await this.boardDocumentService.initializeForBoard(created.id, userId, tx);
+      }
       await this.activityService?.record(
         {
           workspaceId,
@@ -159,7 +239,11 @@ export class BoardService {
           type: "BOARD_CREATED",
           entityType: "board",
           entityId: created.id,
-          metadata: { title: created.title, accessMode: created.accessMode },
+          metadata: {
+            title: created.title,
+            accessMode: created.accessMode,
+            ...(input.templateId ? { templateId: input.templateId } : {}),
+          },
         },
         tx,
       );
@@ -177,87 +261,69 @@ export class BoardService {
     await this.authz.requireWorkspaceExists(workspaceId);
     const workspaceMembership = await this.authz.loadWorkspaceMembership(userId, workspaceId);
 
-    const boards = await this.prisma.board.findMany({
-      where: {
-        workspaceId,
-        deletedAt: null,
-        ...buildArchivedWhereClause(query.archived),
-        ...(query.search
-          ? { title: { contains: query.search, mode: "insensitive" as const } }
-          : {}),
-      },
-      orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-      select: {
-        ...BOARD_SELECT,
-        deletedAt: true,
-        accessGrants: {
-          where: { userId },
-          select: {
-            id: true,
-            roles: {
-              select: {
-                role: {
-                  select: {
-                    code: true,
-                    rolePermissions: {
-                      select: {
-                        permission: { select: { code: true } },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
+    const isAdmin = Boolean(
+      workspaceMembership?.roleCodes.some((r) => r === "OWNER" || r === "ADMIN"),
+    );
 
-    const accessible: BoardSummary[] = [];
-    for (const board of boards) {
-      const grantRecord = board.accessGrants[0];
-      const boardGrant = grantRecord
-        ? {
-            id: grantRecord.id,
-            roleCodes: grantRecord.roles.map((r) => BoardRoleSchema.parse(r.role.code)),
-            permissionCodes: new Set(
-              grantRecord.roles.flatMap((r) =>
-                r.role.rolePermissions.map((rp) => PermissionCodeSchema.parse(rp.permission.code)),
-              ),
-            ),
-          }
-        : null;
+    const accessFilter: Prisma.BoardWhereInput = isAdmin
+      ? {}
+      : workspaceMembership
+        ? { OR: [{ accessMode: "INHERIT" }, { accessGrants: { some: { userId } } }] }
+        : { accessGrants: { some: { userId } } };
 
-      const decision = this.authz.evaluateBoardFromContext(
-        userId,
-        {
-          board,
-          workspaceMembership,
-          boardGrant,
-        },
-        "board.read",
-      );
+    const where: Prisma.BoardWhereInput = {
+      workspaceId,
+      deletedAt: null,
+      ...buildArchivedWhereClause(query.archived),
+      ...accessFilter,
+      AND: [buildBoardSearchWhere(query.search), buildBoardUserStateWhere(userId, query)],
+    };
 
-      if (decision.allowed) {
-        accessible.push(toBoardSummary(board));
+    if (!workspaceMembership) {
+      const grantedCount = await this.prisma.board.count({
+        where: { workspaceId, deletedAt: null, accessGrants: { some: { userId } } },
+      });
+      if (grantedCount === 0) {
+        throw new ForbiddenError("No access to this workspace", "NO_WORKSPACE_MEMBERSHIP");
       }
     }
 
-    // If user isn't a workspace member AND can't read any boards, deny explicitly.
-    if (!workspaceMembership && accessible.length === 0) {
-      throw new ForbiddenError("No access to this workspace", "NO_WORKSPACE_MEMBERSHIP");
-    }
-
     const { skip, take } = toSkipTake(query);
+    const useMemoryRecentSort = query.sort === "recent";
+
+    const [boards, total] = await Promise.all([
+      this.prisma.board.findMany({
+        where,
+        orderBy: buildBoardOrderBy(query.sort),
+        ...(useMemoryRecentSort ? {} : { skip, take }),
+        select: {
+          ...BOARD_SELECT,
+          userBoardStates: {
+            where: { userId },
+            select: { favoritedAt: true, lastOpenedAt: true },
+          },
+        },
+      }),
+      this.prisma.board.count({ where }),
+    ]);
+
+    const summaries = boards.map((board) =>
+      toBoardSummary(board, board.userBoardStates[0] ?? null),
+    );
+    const finalBoards = useMemoryRecentSort
+      ? sortBoardSummaries(summaries, "recent").slice(skip, skip + take)
+      : summaries;
+
     return {
-      boards: accessible.slice(skip, skip + take),
-      pagination: buildPaginationMeta(query.page, query.limit, accessible.length),
+      boards: finalBoards,
+      pagination: buildPaginationMeta(query.page, query.limit, total),
     };
   }
 
   /**
    * Lists every non-deleted board accessible to the authenticated user across
-   * all workspaces they belong to AND external boards with explicit BoardAccessGrants.
+   * all workspaces they belong to AND external boards with explicit BoardAccessGrants,
+   * using DB-level access filtering, search, favorites, recents, and pagination.
    */
   async listAccessibleBoards(
     userId: string,
@@ -271,46 +337,22 @@ export class BoardService {
       },
       select: {
         workspaceId: true,
-        id: true,
-        roles: {
-          select: {
-            role: {
-              select: {
-                code: true,
-                rolePermissions: {
-                  select: { permission: { select: { code: true } } },
-                },
-              },
-            },
-          },
-        },
+        roles: { select: { role: { select: { code: true } } } },
       },
     });
 
-    const membershipByWorkspaceId = new Map<
-      string,
-      NonNullable<Awaited<ReturnType<AuthorizationService["loadWorkspaceMembership"]>>>
-    >();
     const adminWorkspaceIds: string[] = [];
     const memberWorkspaceIds: string[] = [];
 
     for (const m of memberships) {
-      const roleCodes = m.roles.map((r) => r.role.code) as Array<
-        "OWNER" | "ADMIN" | "EDITOR" | "COMMENTER" | "VIEWER"
-      >;
-      const permissionCodes = new Set(
-        m.roles.flatMap((r) =>
-          r.role.rolePermissions.map((rp) => PermissionCodeSchema.parse(rp.permission.code)),
-        ),
-      );
-      membershipByWorkspaceId.set(m.workspaceId, { id: m.id, roleCodes, permissionCodes });
+      const roleCodes = m.roles.map((r) => r.role.code);
       memberWorkspaceIds.push(m.workspaceId);
       if (roleCodes.includes("OWNER") || roleCodes.includes("ADMIN")) {
         adminWorkspaceIds.push(m.workspaceId);
       }
     }
 
-    const orFilters: Array<Record<string, unknown>> = [
+    const orFilters: Prisma.BoardWhereInput[] = [
       { accessGrants: { some: { userId } } },
     ];
     if (adminWorkspaceIds.length > 0) {
@@ -323,81 +365,82 @@ export class BoardService {
       });
     }
 
-    const candidates = await this.prisma.board.findMany({
-      where: {
-        deletedAt: null,
-        workspace: { deletedAt: null },
-        ...(query.workspaceId ? { workspaceId: query.workspaceId } : {}),
-        ...buildArchivedWhereClause(query.archived),
-        ...(query.search
-          ? { title: { contains: query.search, mode: "insensitive" as const } }
-          : {}),
-        OR: orFilters,
-      },
-      orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-      select: {
-        ...BOARD_SELECT,
-        deletedAt: true,
-        accessGrants: {
-          where: { userId },
-          select: {
-            id: true,
-            roles: {
-              select: {
-                role: {
-                  select: {
-                    code: true,
-                    rolePermissions: {
-                      select: {
-                        permission: { select: { code: true } },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    const accessible: BoardSummary[] = [];
-    for (const board of candidates) {
-      const workspaceMembership = membershipByWorkspaceId.get(board.workspaceId) ?? null;
-      const grantRecord = board.accessGrants[0];
-      const boardGrant = grantRecord
-        ? {
-            id: grantRecord.id,
-            roleCodes: grantRecord.roles.map((r) => BoardRoleSchema.parse(r.role.code)),
-            permissionCodes: new Set(
-              grantRecord.roles.flatMap((r) =>
-                r.role.rolePermissions.map((rp) => PermissionCodeSchema.parse(rp.permission.code)),
-              ),
-            ),
-          }
-        : null;
-
-      const decision = this.authz.evaluateBoardFromContext(
-        userId,
-        { board, workspaceMembership, boardGrant },
-        "board.read",
-      );
-
-      if (decision.allowed) {
-        accessible.push(toBoardSummary(board));
-      }
-    }
+    const where: Prisma.BoardWhereInput = {
+      deletedAt: null,
+      workspace: { deletedAt: null },
+      ...(query.workspaceId ? { workspaceId: query.workspaceId } : {}),
+      ...buildArchivedWhereClause(query.archived),
+      OR: orFilters,
+      AND: [buildBoardSearchWhere(query.search), buildBoardUserStateWhere(userId, query)],
+    };
 
     const { skip, take } = toSkipTake(query);
+    const useMemoryRecentSort = query.sort === "recent";
+
+    const [boards, total] = await Promise.all([
+      this.prisma.board.findMany({
+        where,
+        orderBy: buildBoardOrderBy(query.sort),
+        ...(useMemoryRecentSort ? {} : { skip, take }),
+        select: {
+          ...BOARD_SELECT,
+          userBoardStates: {
+            where: { userId },
+            select: { favoritedAt: true, lastOpenedAt: true },
+          },
+        },
+      }),
+      this.prisma.board.count({ where }),
+    ]);
+
+    const summaries = boards.map((board) =>
+      toBoardSummary(board, board.userBoardStates[0] ?? null),
+    );
+    const finalBoards = useMemoryRecentSort
+      ? sortBoardSummaries(summaries, "recent").slice(skip, skip + take)
+      : summaries;
+
     return {
-      boards: accessible.slice(skip, skip + take),
-      pagination: buildPaginationMeta(query.page, query.limit, accessible.length),
+      boards: finalBoards,
+      pagination: buildPaginationMeta(query.page, query.limit, total),
     };
   }
 
   async getBoard(userId: string, boardId: string): Promise<BoardSummary> {
     const { context } = await this.authz.requireBoardPermission(userId, boardId, "board.read");
-    return toBoardSummary(context.board);
+    const [boardRow, userState] = await Promise.all([
+      this.prisma.board.findUnique({ where: { id: boardId }, select: BOARD_SELECT }),
+      this.prisma.userBoardState.findUnique({
+        where: { userId_boardId: { userId, boardId } },
+        select: { favoritedAt: true, lastOpenedAt: true },
+      }),
+    ]);
+    return toBoardSummary(boardRow ?? context.board, userState);
+  }
+
+  async recordBoardVisit(userId: string, boardId: string): Promise<{ lastOpenedAt: string }> {
+    await this.authz.requireBoardPermission(userId, boardId, "board.read");
+    const now = new Date();
+    await this.prisma.userBoardState.upsert({
+      where: { userId_boardId: { userId, boardId } },
+      create: { userId, boardId, lastOpenedAt: now },
+      update: { lastOpenedAt: now },
+    });
+    return { lastOpenedAt: now.toISOString() };
+  }
+
+  async setBoardFavorite(
+    userId: string,
+    boardId: string,
+    favorite: boolean,
+  ): Promise<{ boardId: string; isFavorite: boolean }> {
+    await this.authz.requireBoardPermission(userId, boardId, "board.read");
+    await this.prisma.userBoardState.upsert({
+      where: { userId_boardId: { userId, boardId } },
+      create: { userId, boardId, favoritedAt: favorite ? new Date() : null },
+      update: { favoritedAt: favorite ? new Date() : null },
+    });
+    return { boardId, isFavorite: favorite };
   }
 
   async getBoardAccess(
@@ -768,10 +811,71 @@ export class BoardService {
       });
 
       await this.boardDocumentService.duplicateForBoard(boardId, created.id, userId, tx);
+      await this.activityService?.record(
+        {
+          workspaceId: targetWorkspaceId,
+          boardId: created.id,
+          actorId: userId,
+          type: "BOARD_CREATED",
+          entityType: "board",
+          entityId: created.id,
+          metadata: { title: created.title, duplicatedFromBoardId: boardId },
+        },
+        tx,
+      );
       return created;
     });
 
     return toBoardSummary(duplicated);
+  }
+
+  async moveBoard(
+    userId: string,
+    boardId: string,
+    targetWorkspaceId: string,
+  ): Promise<BoardSummary> {
+    const { context } = await this.authz.requireBoardPermission(userId, boardId, "board.update");
+    if (context.board.workspaceId === targetWorkspaceId) {
+      return toBoardSummary(context.board);
+    }
+
+    await this.authz.requireWorkspacePermission(
+      userId,
+      targetWorkspaceId,
+      "workspace.manage_boards",
+    );
+
+    const previousWorkspaceId = context.board.workspaceId;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.board.update({
+        where: { id: boardId },
+        data: { workspaceId: targetWorkspaceId },
+        select: BOARD_SELECT,
+      });
+      await this.activityService?.record(
+        {
+          workspaceId: targetWorkspaceId,
+          boardId,
+          actorId: userId,
+          type: "BOARD_MOVED",
+          entityType: "board",
+          entityId: boardId,
+          metadata: { previousWorkspaceId, targetWorkspaceId },
+        },
+        tx,
+      );
+      return moved;
+    });
+
+    await this.revocationNotifier.notify({
+      type: "board_moved",
+      previousWorkspaceId,
+      workspaceId: targetWorkspaceId,
+      boardId,
+      occurredAt: new Date().toISOString(),
+    });
+
+    return toBoardSummary(updated);
   }
 
   async archiveBoard(userId: string, boardId: string): Promise<BoardSummary> {
@@ -780,10 +884,32 @@ export class BoardService {
       return toBoardSummary(context.board);
     }
 
-    const updated = await this.prisma.board.update({
-      where: { id: boardId },
-      data: { archivedAt: new Date() },
-      select: BOARD_SELECT,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.board.update({
+        where: { id: boardId },
+        data: { archivedAt: new Date() },
+        select: BOARD_SELECT,
+      });
+      await this.activityService?.record(
+        {
+          workspaceId: context.board.workspaceId,
+          boardId,
+          actorId: userId,
+          type: "BOARD_ARCHIVED",
+          entityType: "board",
+          entityId: boardId,
+        },
+        tx,
+      );
+      return next;
+    });
+
+    await this.revocationNotifier.notify({
+      type: "board_archive_changed",
+      workspaceId: context.board.workspaceId,
+      boardId,
+      isArchived: true,
+      occurredAt: new Date().toISOString(),
     });
 
     return toBoardSummary(updated);
@@ -795,10 +921,32 @@ export class BoardService {
       return toBoardSummary(context.board);
     }
 
-    const updated = await this.prisma.board.update({
-      where: { id: boardId },
-      data: { archivedAt: null },
-      select: BOARD_SELECT,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.board.update({
+        where: { id: boardId },
+        data: { archivedAt: null },
+        select: BOARD_SELECT,
+      });
+      await this.activityService?.record(
+        {
+          workspaceId: context.board.workspaceId,
+          boardId,
+          actorId: userId,
+          type: "BOARD_RESTORED",
+          entityType: "board",
+          entityId: boardId,
+        },
+        tx,
+      );
+      return next;
+    });
+
+    await this.revocationNotifier.notify({
+      type: "board_archive_changed",
+      workspaceId: context.board.workspaceId,
+      boardId,
+      isArchived: false,
+      occurredAt: new Date().toISOString(),
     });
 
     return toBoardSummary(updated);

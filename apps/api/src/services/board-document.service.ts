@@ -1,5 +1,17 @@
+import { randomUUID } from "node:crypto";
 import type { BoardPrincipal } from "@mirro/auth";
 import {
+  buildTemplateObjects,
+  exportBoardToSvg,
+  serializeBoardSnapshot,
+} from "@mirro/canvas-engine";
+import {
+  BOARD_DOC_SCHEMA_VERSION,
+  BOARD_META_KEYS,
+  TRANSACTION_ORIGINS,
+  applyBoardDocMutation,
+  createBoardDoc,
+  createObjects,
   encodeBoardDocSnapshot,
   hydrateBoardDoc,
   listBoardObjectsFromDoc,
@@ -10,8 +22,10 @@ import {
 } from "@mirro/crdt";
 import type { PrismaClient } from "@mirro/database";
 import type {
+  ApplyTemplateRequest,
   BoardDocumentResponse,
   BoardObject,
+  BoardTemplateId,
   BoardVersionSummary,
   CreateBoardVersionRequest,
   CreateEvalObjectRequest,
@@ -26,6 +40,7 @@ import type {
 import { ConflictError, ForbiddenError, NotFoundError } from "../lib/errors.js";
 import { buildPaginationMeta } from "../lib/pagination.js";
 import { toBoardVersionSummary } from "../lib/serializers.js";
+import type { ActivityService } from "./activity.service.js";
 import type { AuthorizationService, LoadedBoardAccessContext } from "./authorization.service.js";
 import {
   VersionConflictError,
@@ -64,6 +79,7 @@ export interface BoardDocumentServiceDeps {
   authz: AuthorizationService;
   persistence: BoardDocumentPersistence;
   changeNotifier?: BoardDocumentChangeNotifier;
+  activityService?: ActivityService;
 }
 
 /**
@@ -75,12 +91,14 @@ export class BoardDocumentService {
   private readonly authz: AuthorizationService;
   private readonly persistence: BoardDocumentPersistence;
   private readonly changeNotifier: BoardDocumentChangeNotifier | undefined;
+  private readonly activityService: ActivityService | undefined;
 
   constructor(deps: BoardDocumentServiceDeps) {
     this.prisma = deps.prisma;
     this.authz = deps.authz;
     this.persistence = deps.persistence;
     this.changeNotifier = deps.changeNotifier;
+    this.activityService = deps.activityService;
   }
 
   private assertBoardNotArchived(board: LoadedBoardAccessContext["board"]): void {
@@ -106,6 +124,158 @@ export class BoardDocumentService {
 
   async initializeForBoard(boardId: string, actorId: string | null, tx?: DbClient): Promise<void> {
     await this.persistence.initialize(boardId, actorId, undefined, tx);
+  }
+
+  async initializeForBoardWithTemplate(
+    boardId: string,
+    templateId: BoardTemplateId,
+    actorId: string | null,
+    tx?: DbClient,
+  ): Promise<void> {
+    const objects = buildTemplateObjects(templateId, {
+      idPrefix: `${boardId.slice(-6)}-${randomUUID().slice(0, 6)}`,
+      updatedBy: actorId ?? "template",
+    });
+    const doc = createBoardDoc();
+    try {
+      applyBoardDocMutation(doc, TRANSACTION_ORIGINS.SYSTEM, (_objects, meta) => {
+        meta.set(BOARD_META_KEYS.schemaVersion, BOARD_DOC_SCHEMA_VERSION);
+      });
+      createObjects(doc, objects, "api");
+      const encoded = encodeBoardDocSnapshot(doc);
+      await this.persistence.initialize(boardId, actorId, encoded, tx);
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  async applyTemplate(
+    userId: string,
+    boardId: string,
+    input: ApplyTemplateRequest,
+  ): Promise<{ boardId: string; version: number; objectCount: number; objects: BoardObject[] }> {
+    const requiredPerm = input.mode === "replace" ? "object.delete" : "object.create";
+    const { context } = await this.authz.requireBoardPermission(userId, boardId, requiredPerm);
+    if (input.mode === "replace") {
+      await this.authz.requireBoardPermission(userId, boardId, "object.create");
+    }
+    this.assertNotArchived(context);
+
+    const templateObjects = buildTemplateObjects(input.templateId, {
+      idPrefix: `${randomUUID().slice(0, 8)}`,
+      updatedBy: userId,
+      offsetX: input.offsetX,
+      offsetY: input.offsetY,
+    });
+
+    const committed = await this.prisma.$transaction(async (tx) => {
+      const state = await this.persistence.loadState(boardId, tx);
+      const doc = hydrateBoardDoc(state.snapshot, state.updates);
+      try {
+        const update =
+          input.mode === "replace"
+            ? replaceBoardObjectsInDoc(doc, templateObjects, undefined, "api").update
+            : createObjects(doc, templateObjects, "api");
+        const appended = await this.persistence.appendUpdate(
+          boardId,
+          { update, origin: "api", actorId: userId },
+          tx,
+        );
+        await tx.board.update({
+          where: { id: boardId },
+          data: { updatedAt: new Date() },
+        });
+        return {
+          version: appended.version,
+          update,
+          objects: listBoardObjectsFromDoc(doc),
+        };
+      } finally {
+        doc.destroy();
+      }
+    });
+
+    if (this.changeNotifier && committed.update.byteLength > 0) {
+      await this.changeNotifier.onIncrementalUpdate(
+        boardId,
+        committed.update,
+        committed.version,
+        "api",
+      );
+    }
+
+    return {
+      boardId,
+      version: committed.version,
+      objectCount: committed.objects.length,
+      objects: committed.objects,
+    };
+  }
+
+  async exportBoard(
+    principalOrUserId: string | BoardPrincipal,
+    boardId: string,
+    options: { format: "svg" | "json"; selectedIds?: readonly string[]; backgroundColor?: string | null },
+  ): Promise<{ contentType: string; filename: string; body: string }> {
+    const principal =
+      typeof principalOrUserId === "string"
+        ? this.toUserPrincipal(principalOrUserId)
+        : principalOrUserId;
+    const { board } = await this.authz.requireBoardPrincipalPermission(
+      principal,
+      boardId,
+      "board.export",
+    );
+    const state = await this.persistence.loadState(boardId);
+    const doc = hydrateBoardDoc(state.snapshot, state.updates);
+    try {
+      const allObjects = listBoardObjectsFromDoc(doc);
+      const slug =
+        board.title
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "mirro-board";
+
+      if (options.format === "svg") {
+        const result = exportBoardToSvg(allObjects, {
+          scope: options.selectedIds && options.selectedIds.length > 0 ? "selection" : "board",
+          ...(options.selectedIds ? { selectedIds: options.selectedIds } : {}),
+          backgroundColor: options.backgroundColor ?? "#ffffff",
+          title: board.title,
+        });
+        return {
+          contentType: "image/svg+xml;charset=utf-8",
+          filename: `${slug}.svg`,
+          body: result.svg,
+        };
+      }
+
+      const objectsToExport =
+        options.selectedIds && options.selectedIds.length > 0
+          ? allObjects.filter((obj) => options.selectedIds!.includes(obj.id))
+          : allObjects;
+      const body = serializeBoardSnapshot(
+        {
+          version: state.version,
+          meta: {
+            id: board.id,
+            title: board.title,
+            createdAt: board.createdAt.toISOString(),
+            updatedAt: board.updatedAt.toISOString(),
+          },
+          objects: objectsToExport,
+        },
+        true,
+      );
+      return {
+        contentType: "application/json;charset=utf-8",
+        filename: `${slug}.mirro.json`,
+        body,
+      };
+    } finally {
+      doc.destroy();
+    }
   }
 
   async duplicateForBoard(
@@ -376,6 +546,18 @@ export class BoardDocumentService {
           where: { id: boardId },
           data: { updatedAt: new Date() },
         });
+        await this.activityService?.record(
+          {
+            workspaceId: context.board.workspaceId,
+            boardId,
+            actorId: userId,
+            type: "BOARD_VERSION_RESTORED",
+            entityType: "board_version",
+            entityId: versionId,
+            metadata: { restoredFromVersion: targetSnapshot.version, newVersion: res.version },
+          },
+          tx,
+        );
         return res;
       });
 

@@ -1,6 +1,7 @@
 import {
   ActivityListQuerySchema,
   AddBoardGrantRolesRequestSchema,
+  ApplyTemplateRequestSchema,
   BoardListQuerySchema,
   BoardRoleSchema,
   CreateBoardGrantRequestSchema,
@@ -9,6 +10,7 @@ import {
   CreateEvalObjectRequestSchema,
   CreateShareLinkRequestSchema,
   DuplicateBoardRequestSchema,
+  MoveBoardRequestSchema,
   PaginationQuerySchema,
   SaveBoardDocumentRequestSchema,
   UpdateBoardAccessRequestSchema,
@@ -68,6 +70,12 @@ const BoardObjectParamsSchema = z.object({
   id: z.string().min(1),
 });
 
+const ExportBoardQuerySchema = z.object({
+  format: z.enum(["svg", "json"]).default("svg"),
+  selectedIds: z.string().optional(),
+  backgroundColor: z.string().max(64).optional(),
+});
+
 export interface BoardRouterDeps {
   boardService: BoardService;
   boardDocumentService: BoardDocumentService;
@@ -78,6 +86,7 @@ export interface BoardRouterDeps {
   aiJobService: AiJobService;
   aiPerUserLimiter: RequestHandler;
   aiPerBoardLimiter: RequestHandler;
+  wsTicketLimiter?: RequestHandler;
   requireAuth: RequestHandler;
   requireBoardPrincipal: RequestHandler;
 }
@@ -94,6 +103,7 @@ export function createBoardRouter(deps: BoardRouterDeps): Router {
     aiJobService,
     aiPerUserLimiter,
     aiPerBoardLimiter,
+    wsTicketLimiter,
     requireAuth,
     requireBoardPrincipal,
   } = deps;
@@ -228,11 +238,138 @@ export function createBoardRouter(deps: BoardRouterDeps): Router {
     },
   );
 
+  router.post(
+    "/:boardId/move",
+    requireAuth,
+    validateRequest({ params: BoardParamsSchema, body: MoveBoardRequestSchema }),
+    async (req, res, next) => {
+      try {
+        const auth = getAuthenticatedContext(req);
+        const board = await boardService.moveBoard(
+          auth.user.id,
+          String(req.params.boardId),
+          req.body.targetWorkspaceId,
+        );
+        res.status(200).json({ board });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    "/:boardId/visit",
+    requireAuth,
+    validateRequest({ params: BoardParamsSchema }),
+    async (req, res, next) => {
+      try {
+        const auth = getAuthenticatedContext(req);
+        const result = await boardService.recordBoardVisit(auth.user.id, String(req.params.boardId));
+        res.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.put(
+    "/:boardId/favorite",
+    requireAuth,
+    validateRequest({ params: BoardParamsSchema }),
+    async (req, res, next) => {
+      try {
+        const auth = getAuthenticatedContext(req);
+        const result = await boardService.setBoardFavorite(
+          auth.user.id,
+          String(req.params.boardId),
+          true,
+        );
+        res.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    "/:boardId/favorite",
+    requireAuth,
+    validateRequest({ params: BoardParamsSchema }),
+    async (req, res, next) => {
+      try {
+        const auth = getAuthenticatedContext(req);
+        const result = await boardService.setBoardFavorite(
+          auth.user.id,
+          String(req.params.boardId),
+          false,
+        );
+        res.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    "/:boardId/template",
+    requireAuth,
+    validateRequest({ params: BoardParamsSchema, body: ApplyTemplateRequestSchema }),
+    async (req, res, next) => {
+      try {
+        const auth = getAuthenticatedContext(req);
+        const result = await boardDocumentService.applyTemplate(
+          auth.user.id,
+          String(req.params.boardId),
+          req.body,
+        );
+        res.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    "/:boardId/export",
+    requireBoardPrincipal,
+    validateRequest({ params: BoardParamsSchema, query: ExportBoardQuerySchema }),
+    async (req, res, next) => {
+      try {
+        const principal = getBoardPrincipal(req);
+        const query = getValidatedQuery<z.infer<typeof ExportBoardQuerySchema>>(req);
+        const selectedIds = query.selectedIds
+          ? query.selectedIds
+              .split(",")
+              .map((id) => id.trim())
+              .filter((id) => id.length > 0)
+          : undefined;
+        const exported = await boardDocumentService.exportBoard(
+          principal,
+          String(req.params.boardId),
+          {
+            format: query.format,
+            ...(selectedIds && selectedIds.length > 0 ? { selectedIds } : {}),
+            ...(query.backgroundColor !== undefined
+              ? { backgroundColor: query.backgroundColor === "transparent" ? null : query.backgroundColor }
+              : {}),
+          },
+        );
+        res.setHeader("Content-Type", exported.contentType);
+        res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.status(200).send(exported.body);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   // ---- Realtime WebSocket ticket issuance (short-lived, single-use) ----
 
   router.post(
     "/:boardId/ws-ticket",
     requireBoardPrincipal,
+    ...(wsTicketLimiter ? [wsTicketLimiter] : []),
     validateRequest({ params: BoardParamsSchema }),
     async (req, res, next) => {
       try {

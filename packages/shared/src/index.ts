@@ -7,3 +7,4 @@ export * from "./eval.js";
 export * from "./realtime.js";
 export * from "./collaboration.js";
 export * from "./ai.js";
+export * from "./templates.js";

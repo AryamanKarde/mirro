@@ -9,12 +9,15 @@ import type { AiJobResult, BoardObject } from "@mirro/shared";
 import OpenAI from "openai";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AI_LLM_SCHEMA_BY_TYPE,
   AiExecutionError,
   AiOutputValidationError,
   applyAiResultToDoc,
   buildBoardContextForAi,
   buildDelimitedUserMessage,
+  buildProviderJsonSchema,
   classifyOpenAiError,
+  createOpenAiClient,
   executeAiJob,
   sanitizeUntrustedText,
   validateAndNormalizeAiResult,
@@ -22,6 +25,7 @@ import {
   type AiJobProcessorPorts,
   type ClaimedAiJob,
 } from "./index.js";
+import { z } from "zod";
 
 const TS = "2026-12-25T12:00:00.000Z";
 
@@ -429,5 +433,63 @@ describe("@mirro/ai OpenAI error classification", () => {
     const classified = classifyOpenAiError(rpmErr);
     expect(classified.code).toBe("AI_PROVIDER_RATE_LIMITED");
     expect(classified.retryable).toBe(true);
+  });
+
+  it("supports custom baseURL for OpenAI-compatible providers", () => {
+    const googleBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/";
+    const customClient = createOpenAiClient("test-key", `  ${googleBaseUrl}  `);
+    expect(customClient?.baseURL).toBe(googleBaseUrl);
+
+    const defaultClient = createOpenAiClient("test-key", "   ");
+    expect(defaultClient?.baseURL).toBe("https://api.openai.com/v1");
+
+    expect(createOpenAiClient(undefined, googleBaseUrl)).toBeNull();
+  });
+
+  it("omits const type discriminator from LLM schemas and classifies ZodError as AI_INVALID_OUTPUT", async () => {
+    const jsonSchema = buildProviderJsonSchema(AI_LLM_SCHEMA_BY_TYPE.CLUSTER_NOTES);
+    expect(jsonSchema["$schema"]).toBeUndefined();
+    const clusterProps = jsonSchema["properties"] as Record<string, Record<string, unknown>>;
+    expect(clusterProps["type"]).toBeUndefined();
+    expect(clusterProps["clusters"]?.["maxItems"]).toBeUndefined();
+    expect(clusterProps["clusters"]?.["minItems"]).toBeUndefined();
+
+    const badSchemaResult = z.object({ title: z.string() }).safeParse({ title: 123 });
+    expect(badSchemaResult.success).toBe(false);
+    if (!badSchemaResult.success) {
+      const classified = classifyOpenAiError(badSchemaResult.error);
+      expect(classified.code).toBe("AI_INVALID_OUTPUT");
+      expect(classified.retryable).toBe(false);
+    }
+
+    const harness = makeInMemoryPorts(
+      {
+        id: "job-no-type",
+        boardId: "board-1",
+        requestedById: "user-1",
+        type: "SUMMARIZE_BOARD",
+        prompt: null,
+        selectedObjectIds: [],
+        baseBoardVersion: 1,
+        attempts: 0,
+        maxAttempts: 3,
+      },
+      [makeSticky("n1", "Ship MVP")],
+    );
+    const provider: AiCompletionProvider = {
+      generateStructured: vi.fn().mockResolvedValue({
+        output: {
+          title: "MVP",
+          overview: "Ship core product.",
+          keyPoints: ["Focus"],
+          openQuestions: [],
+          boardSections: [],
+        },
+        usage: { model: "gemini-3-flash-preview", promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+      }),
+    };
+    const outcome = await executeAiJob({ jobId: "job-no-type", provider, ports: harness.ports });
+    expect(outcome.status).toBe("completed");
+    expect(harness.getSavedResult()?.type).toBe("SUMMARIZE_BOARD");
   });
 });

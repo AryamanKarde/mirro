@@ -38,6 +38,7 @@ import {
   BringForwardIcon,
   BringToFrontIcon,
   ChevronDownIcon,
+  CommentIcon,
   CopyIcon,
   DiamondIcon,
   DistributeHIcon,
@@ -76,6 +77,7 @@ export interface ObjectToolbarProps {
   onDelete: () => void;
   onStartEdit: (id: string) => void;
   onClusterWithAi?: () => void;
+  onAddCommentForObject?: (object: BoardObject) => void;
 }
 
 const SHAPE_KINDS: readonly { value: ShapeKind; label: string }[] = [
@@ -352,6 +354,7 @@ function ObjectToolbarComponent({
   onDelete,
   onStartEdit,
   onClusterWithAi,
+  onAddCommentForObject,
 }: ObjectToolbarProps) {
   const subscribeViewport = useCallback(
     (listener: () => void) => transientStore.subscribeViewport(listener),
@@ -895,6 +898,16 @@ function ObjectToolbarComponent({
       )}
 
       <div className="style-group is-tight" role="group" aria-label="Object actions">
+        {object && onAddCommentForObject && (
+          <TooltipButton
+            label="Add comment"
+            placement={popoverPlacement}
+            className="tool-button-sm"
+            onClick={() => onAddCommentForObject(object)}
+          >
+            <CommentIcon />
+          </TooltipButton>
+        )}
         <ArrangeMenuButton
           disabled={allLocked}
           placement={popoverPlacement}

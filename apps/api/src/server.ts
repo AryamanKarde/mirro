@@ -13,6 +13,8 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "./app.js";
 import type { ApiConfig } from "./config/env.js";
+import { createLogger } from "./lib/logger.js";
+import { ApiMetricsRegistry } from "./lib/metrics.js";
 import { CompositeAccessRevocationNotifier } from "./lib/revocation.js";
 import { createAiJobQueue, type AiJobQueue } from "./services/ai-queue.js";
 import { AuthorizationService } from "./services/authorization.service.js";
@@ -43,12 +45,6 @@ export interface MirroServer {
   close(): Promise<void>;
 }
 
-const defaultLogger: RealtimeLogger = {
-  info: (message, meta) => (meta ? console.info(message, meta) : console.info(message)),
-  warn: (message, meta) => (meta ? console.warn(message, meta) : console.warn(message)),
-  error: (message, meta) => (meta ? console.error(message, meta) : console.error(message)),
-};
-
 /**
  * Single-port Mirro server lifecycle factory.
  *
@@ -60,7 +56,9 @@ const defaultLogger: RealtimeLogger = {
  */
 export async function createMirroServer(options: CreateMirroServerOptions): Promise<MirroServer> {
   const { prisma, config } = options;
-  const logger = options.logger ?? defaultLogger;
+  const logger = options.logger ?? createLogger({ level: config.logLevel, service: "api" });
+  const metrics = new ApiMetricsRegistry();
+  let shuttingDown = false;
 
   const persistence =
     options.boardDocumentPersistence ?? new PrismaBoardDocumentPersistence(prisma);
@@ -115,6 +113,16 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     boardDocumentPersistence: persistence,
     documentChangeNotifier,
     aiQueue,
+    logger: createLogger({ level: config.logLevel, service: "api" }),
+    metrics,
+    readinessProvider: {
+      isShuttingDown: () => shuttingDown,
+      getRealtimeStats: () =>
+        realtimeRef
+          ? realtimeRef.getStats()
+          : { activeRooms: 0, totalConnections: 0 },
+      isRedisEnabled: () => Boolean(coordination),
+    },
   });
 
   const httpServer = createServer(app);
@@ -309,6 +317,9 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     maxConnectionsPerUserPerBoard: config.wsMaxConnectionsPerUserPerBoard,
     maxConnectionsPerBoard: config.wsMaxConnectionsPerBoard,
     maxPayloadBytes: config.wsMaxPayloadBytes,
+    maxMessagesPerSecond: config.wsMaxMessagesPerSecond,
+    maxAwarenessPerSecond: config.wsMaxAwarenessPerSecond,
+    maxBufferedBytes: config.wsMaxBufferedBytes,
     compactionIntervalMs: config.wsCompactionIntervalMs,
     ...(options.heartbeatIntervalMs !== undefined
       ? { heartbeatIntervalMs: options.heartbeatIntervalMs }
@@ -354,6 +365,7 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
       });
     },
     async close(): Promise<void> {
+      shuttingDown = true;
       await realtime.close();
       await aiQueue.close();
       await new Promise<void>((resolve) => {
@@ -361,7 +373,16 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
           resolve();
           return;
         }
-        httpServer.close(() => resolve());
+        const forceTimer = setTimeout(() => {
+          httpServer.closeAllConnections?.();
+          resolve();
+        }, Math.min(config.shutdownTimeoutMs, 10_000));
+        forceTimer.unref();
+        httpServer.close(() => {
+          clearTimeout(forceTimer);
+          resolve();
+        });
+        httpServer.closeIdleConnections?.();
       });
     },
   };

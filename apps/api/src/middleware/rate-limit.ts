@@ -1,5 +1,5 @@
 import type { Request } from "express";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import type { ApiConfig } from "../config/env.js";
 
 function createJsonRateLimitHandler(message: string) {
@@ -67,5 +67,35 @@ export function createAiRateLimiters(config: ApiConfig) {
   return {
     perUserLimiter,
     perBoardLimiter,
+  };
+}
+
+export function createApiRateLimiters(config: ApiConfig) {
+  const generalApiLimiter = rateLimit({
+    windowMs: config.apiRateLimitWindowMs,
+    max: config.apiRateLimitMax,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    skip: (req: Request) => req.path === "/health" || req.path === "/ready" || req.path === "/metrics",
+    handler: createJsonRateLimitHandler("Too many API requests. Please slow down and try again."),
+  });
+
+  const wsTicketLimiter = rateLimit({
+    windowMs: 60_000,
+    max: config.wsTicketRateLimitMax,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    keyGenerator: (req: Request) => {
+      const userId = req.auth?.user.id;
+      return userId ? `ws-ticket:${userId}` : `ws-ticket-ip:${ipKeyGenerator(req.ip ?? "127.0.0.1")}`;
+    },
+    handler: createJsonRateLimitHandler(
+      "Too many realtime connection requests. Please wait a moment and retry.",
+    ),
+  });
+
+  return {
+    generalApiLimiter,
+    wsTicketLimiter,
   };
 }

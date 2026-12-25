@@ -5,6 +5,7 @@ import type {
   AiJobSummary,
   ApplyAiJobRequestInput,
   ApplyAiJobResponse,
+  ApplyTemplateRequest,
   AuthResponse,
   BoardCollaboratorSummary,
   BoardDocumentResponse,
@@ -13,6 +14,9 @@ import type {
   BoardListQuery,
   BoardRole,
   BoardSummary,
+  BoardTemplateId,
+  BoardTemplateSummary,
+  BoardVersionSummary,
   CommentListQuery,
   CommentSummary,
   CreateAiJobRequestInput,
@@ -287,6 +291,22 @@ export class MirroApiClient {
     });
   }
 
+  async updateWorkspace(
+    workspaceId: string,
+    name: string,
+  ): Promise<{ workspace: WorkspaceSummary }> {
+    return this.request(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  // ---- Templates ----
+
+  async listTemplates(): Promise<{ templates: BoardTemplateSummary[] }> {
+    return this.request("/api/templates");
+  }
+
   // ---- Boards ----
 
   async listBoards(query?: Partial<BoardListQuery>): Promise<{
@@ -299,18 +319,96 @@ export class MirroApiClient {
       archived: query?.archived,
       workspaceId: query?.workspaceId,
       search: query?.search,
+      favorite: query?.favorite,
+      recent: query?.recent,
+      sort: query?.sort,
     });
     return this.request(`/api/boards${qs}`);
   }
 
   async createBoard(
     workspaceId: string,
-    input: { title: string; description?: string | null; accessMode?: "INHERIT" | "RESTRICTED" },
+    input: {
+      title: string;
+      description?: string | null;
+      accessMode?: "INHERIT" | "RESTRICTED";
+      templateId?: BoardTemplateId;
+    },
   ): Promise<{ board: BoardSummary }> {
     return this.request(`/api/workspaces/${encodeURIComponent(workspaceId)}/boards`, {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  async applyTemplate(
+    boardId: string,
+    input: ApplyTemplateRequest,
+  ): Promise<{ boardId: string; version: number; objectCount: number }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/template`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async moveBoard(
+    boardId: string,
+    targetWorkspaceId: string,
+  ): Promise<{ board: BoardSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/move`, {
+      method: "POST",
+      body: JSON.stringify({ targetWorkspaceId }),
+    });
+  }
+
+  async recordBoardVisit(boardId: string): Promise<{ lastOpenedAt: string }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/visit`, {
+      method: "POST",
+    });
+  }
+
+  async favoriteBoard(boardId: string): Promise<{ boardId: string; isFavorite: boolean }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/favorite`, {
+      method: "PUT",
+    });
+  }
+
+  async unfavoriteBoard(boardId: string): Promise<{ boardId: string; isFavorite: boolean }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/favorite`, {
+      method: "DELETE",
+    });
+  }
+
+  // ---- Board versions (history snapshots) ----
+
+  async listBoardVersions(
+    boardId: string,
+    page = 1,
+    limit = 30,
+  ): Promise<{ versions: BoardVersionSummary[]; pagination: PaginationMeta }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/versions${buildQueryString({ page, limit })}`,
+    );
+  }
+
+  async createBoardVersion(
+    boardId: string,
+    label?: string,
+  ): Promise<{ version: BoardVersionSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/versions`, {
+      method: "POST",
+      body: JSON.stringify(label ? { label } : {}),
+    });
+  }
+
+  async restoreBoardVersion(
+    boardId: string,
+    versionId: string,
+  ): Promise<{ version: BoardVersionSummary; documentVersion: number }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/versions/${encodeURIComponent(versionId)}/restore`,
+      { method: "POST" },
+    );
   }
 
   async duplicateBoard(boardId: string, title?: string): Promise<{ board: BoardSummary }> {

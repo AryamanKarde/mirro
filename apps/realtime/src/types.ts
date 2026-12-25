@@ -123,6 +123,9 @@ export interface RealtimeServerOptions {
   readonly maxConnectionsPerUserPerBoard: number;
   readonly maxConnectionsPerBoard: number;
   readonly maxPayloadBytes: number;
+  readonly maxMessagesPerSecond?: number;
+  readonly maxAwarenessPerSecond?: number;
+  readonly maxBufferedBytes?: number;
   readonly heartbeatIntervalMs?: number;
   readonly compactionIntervalMs?: number;
   readonly idleRoomTtlMs?: number;

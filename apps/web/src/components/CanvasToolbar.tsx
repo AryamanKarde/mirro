@@ -2,6 +2,7 @@ import { memo, useCallback, useSyncExternalStore } from "react";
 import type { ToolMode } from "../canvas/canvas-adapter.js";
 import type { BoardTransientStore } from "../canvas/transient-store.js";
 import {
+  CommentIcon,
   ConnectorIcon,
   CursorIcon,
   EllipseIcon,
@@ -28,6 +29,7 @@ const TOOL_HINTS: Partial<Record<ToolMode, string>> = {
   text: "Text · Click or drag to add text",
   connector: "Connector · Drag from start to end",
   frame: "Frame · Click or drag to frame content",
+  comment: "Comment · Click anywhere to pin a thread",
 };
 
 const CursorCoordinates = memo(function CursorCoordinates({
@@ -152,6 +154,16 @@ function CanvasToolbarComponent({
           onClick={() => onToolModeChange("frame")}
         >
           <FrameIcon />
+        </TooltipButton>
+        <TooltipButton
+          label="Comment"
+          shortcut={["C"]}
+          placement="right"
+          className={effectiveTool === "comment" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "comment"}
+          onClick={() => onToolModeChange("comment")}
+        >
+          <CommentIcon />
         </TooltipButton>
       </nav>
 
