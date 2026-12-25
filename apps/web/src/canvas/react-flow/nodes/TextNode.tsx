@@ -1,7 +1,7 @@
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
-import { useBoardInteraction } from "../BoardInteractionContext.js";
+import { useBoardInteraction, useBoardNodeFlags } from "../BoardInteractionContext.js";
 import type { TextNodeData } from "../mappers.js";
 
 function getTextDecoration(underline?: boolean, strikethrough?: boolean): string | undefined {
@@ -66,9 +66,6 @@ function TextEditor({
 function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
   const { object } = data;
   const {
-    selectedObjectIds,
-    activeDragObjectIds,
-    editingObjectId,
     isSelectMode,
     onObjectPointerDown,
     onObjectContextMenu,
@@ -76,10 +73,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
     onCommitObject,
     onFinishEdit,
   } = useBoardInteraction();
-
-  const isSelected = selectedObjectIds.has(object.id);
-  const isDragging = activeDragObjectIds.has(object.id);
-  const isEditing = editingObjectId === object.id;
+  const { isSelected, isDragging, isEditing } = useBoardNodeFlags(object.id);
   const isLocked = Boolean(object.locked);
   const textStyle: CSSProperties = {
     fontSize: object.fontSize,

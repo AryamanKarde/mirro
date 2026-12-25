@@ -1,8 +1,7 @@
-import { Handle, Position } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { useBoardInteraction } from "../BoardInteractionContext.js";
+import { useBoardInteraction, useBoardNodeFlags } from "../BoardInteractionContext.js";
 import type { FrameNodeData } from "../mappers.js";
 
 function FrameTitleEditor({
@@ -56,9 +55,6 @@ function FrameTitleEditor({
 function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
   const { object, childCount } = data;
   const {
-    selectedObjectIds,
-    activeDragObjectIds,
-    editingObjectId,
     isSelectMode,
     onObjectPointerDown,
     onObjectContextMenu,
@@ -66,10 +62,7 @@ function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
     onCommitObject,
     onFinishEdit,
   } = useBoardInteraction();
-
-  const isSelected = selectedObjectIds.has(object.id);
-  const isDragging = activeDragObjectIds.has(object.id);
-  const isEditing = editingObjectId === object.id;
+  const { isSelected, isDragging, isEditing } = useBoardNodeFlags(object.id);
   const isLocked = Boolean(object.locked);
 
   return (
@@ -124,20 +117,6 @@ function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
           </span>
         )}
       </div>
-      <Handle
-        type="target"
-        position={Position.Left}
-        id="left"
-        className="board-hidden-handle"
-        isConnectable={false}
-      />
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="right"
-        className="board-hidden-handle"
-        isConnectable={false}
-      />
     </div>
   );
 }

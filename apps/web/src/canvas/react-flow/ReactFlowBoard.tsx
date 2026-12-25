@@ -79,8 +79,11 @@ import type {
 } from "../interaction-state.js";
 import { getResizeCursor } from "../interaction-state.js";
 import { isCreationTool } from "../interactions.js";
-import { BoardInteractionContext } from "./BoardInteractionContext.js";
-import { mapBoardObjectsToFlow } from "./mappers.js";
+import {
+  BoardInteractionContext,
+  createBoardInteractionStore,
+} from "./BoardInteractionContext.js";
+import { createFlowSceneMapper } from "./mappers.js";
 import { MIRRO_NODE_TYPES } from "./nodes/node-types.js";
 import { SelectionOverlay } from "./SelectionOverlay.js";
 import type { HoveredAttachmentFeedback } from "./SelectionOverlay.js";
@@ -88,6 +91,40 @@ import type { HoveredAttachmentFeedback } from "./SelectionOverlay.js";
 const ANIMATION_DURATION_MS = 220;
 const ATTACH_PULSE_DURATION_MS = 480;
 const EMPTY_SELECTION: readonly string[] = [];
+const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
+
+interface PendingPointerMove {
+  readonly pointerId: number;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly altKey: boolean;
+  readonly pointerType: string;
+  readonly buttons: number;
+}
+
+function areIdArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function areHoverFeedbackEqual(
+  a: HoveredAttachmentFeedback | null,
+  b: HoveredAttachmentFeedback | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.target.objectId === b.target.objectId &&
+    a.target.side === b.target.side &&
+    a.target.isCardinalSnap === b.target.isCardinalSnap &&
+    Math.abs(a.target.point.x - b.target.point.x) < 0.5 &&
+    Math.abs(a.target.point.y - b.target.point.y) < 0.5
+  );
+}
 
 interface DragCreationState {
   toolMode: ToolMode;
@@ -144,9 +181,19 @@ function ReactFlowBoardInner({
   const pendingCursorRef = useRef<Point | null>(null);
   const zoomRafRef = useRef<number | null>(null);
   const pendingZoomRef = useRef<number>(DEFAULT_VIEWPORT.zoom);
+  const initRafRef = useRef<number | null>(null);
+  const gestureRafRef = useRef<number | null>(null);
+  const pendingGestureMoveRef = useRef<PendingPointerMove | null>(null);
+  const createHoverRafRef = useRef<number | null>(null);
+  const pendingCreateMoveRef = useRef<PendingPointerMove | null>(null);
+  const snapCandidatesRef = useRef<{ excludedKey: string; rects: readonly ReturnType<typeof collectSnapCandidates>[number][] } | null>(null);
+  const flowMapper = useMemo(() => createFlowSceneMapper(), []);
+  const interactionStore = useMemo(() => createBoardInteractionStore(), []);
 
   const [isPanning, setIsPanning] = useState(false);
-  const [overlayViewport, setOverlayViewport] = useState<Viewport>({ ...DEFAULT_VIEWPORT });
+  // Quantized zoom state solely for adaptive background grid spacing/size.
+  // Panning never changes gridZoom, keeping ReactFlowBoardInner completely idle during pan.
+  const [gridZoom, setGridZoom] = useState<number>(DEFAULT_VIEWPORT.zoom);
   const [dragCreation, setDragCreation] = useState<DragCreationState | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
   const [resizePreview, setResizePreview] = useState<ResizePreviewState | null>(null);
@@ -158,6 +205,10 @@ function ReactFlowBoardInner({
   const [attachPulse, setAttachPulse] = useState<{ id: number; point: Point } | null>(null);
   const attachPulseIdRef = useRef(0);
   const attachPulseTimerRef = useRef<number | null>(null);
+
+  const updateHoveredAttachment = useCallback((next: HoveredAttachmentFeedback | null) => {
+    setHoveredAttachment((prev) => (areHoverFeedbackEqual(prev, next) ? prev : next));
+  }, []);
 
   const triggerAttachPulse = useCallback((point: Point) => {
     attachPulseIdRef.current += 1;
@@ -192,6 +243,17 @@ function ReactFlowBoardInner({
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   const clearTransientInteractions = useCallback(() => {
+    if (gestureRafRef.current !== null) {
+      window.cancelAnimationFrame(gestureRafRef.current);
+      gestureRafRef.current = null;
+    }
+    pendingGestureMoveRef.current = null;
+    if (createHoverRafRef.current !== null) {
+      window.cancelAnimationFrame(createHoverRafRef.current);
+      createHoverRafRef.current = null;
+    }
+    pendingCreateMoveRef.current = null;
+    snapCandidatesRef.current = null;
     dragPreviewRef.current = null;
     resizePreviewRef.current = null;
     marqueePreviewRef.current = null;
@@ -200,9 +262,9 @@ function ReactFlowBoardInner({
     setMarqueePreview(null);
     setDragCreation(null);
     setSnapGuides([]);
-    setHoveredAttachment(null);
+    updateHoveredAttachment(null);
     transientStore?.setIsInteracting(false);
-  }, [transientStore]);
+  }, [transientStore, updateHoveredAttachment]);
 
   // Reset transient gestures if the window loses focus (e.g., Alt+Tab mid-drag).
   useEffect(() => {
@@ -214,36 +276,41 @@ function ReactFlowBoardInner({
     return () => window.removeEventListener("blur", handleBlur);
   }, [clearTransientInteractions]);
 
-  const selectedIdSet = useMemo(() => new Set(selectedObjectIds), [selectedObjectIds]);
-  const activeDragObjectIds = useMemo(
-    () => (dragPreview?.hasMoved ? new Set(dragPreview.objectIds) : new Set<string>()),
-    [dragPreview],
+  const selectedIdSet = useMemo(
+    () => (selectedObjectIds.length === 0 ? EMPTY_ID_SET : new Set(selectedObjectIds)),
+    [selectedObjectIds],
   );
+  const isDraggingMoved = Boolean(dragPreview?.hasMoved);
+  const dragObjectIds = dragPreview?.objectIds ?? EMPTY_SELECTION;
+  // `dragPreview.objectIds` keeps the exact same array reference throughout a drag gesture,
+  // so `activeDragObjectIds` stays reference-stable on every pointermove frame.
+  const activeDragObjectIds = useMemo(
+    () => (isDraggingMoved && dragObjectIds.length > 0 ? new Set(dragObjectIds) : EMPTY_ID_SET),
+    [isDraggingMoved, dragObjectIds],
+  );
+
+  // Keep per-node interaction subscriptions synchronized so unrelated nodes never re-render.
+  useEffect(() => {
+    interactionStore.sync(selectedIdSet, activeDragObjectIds, editingObjectId);
+  }, [activeDragObjectIds, editingObjectId, interactionStore, selectedIdSet]);
+
+  useEffect(() => {
+    return () => {
+      interactionStore.clear();
+    };
+  }, [interactionStore]);
 
   const previewObjects = useMemo(
     () => applyTransientPreviews(snapshot.objects, dragPreview, resizePreview),
     [dragPreview, resizePreview, snapshot.objects],
   );
 
-  const flowScene = useMemo(() => {
-    const scene = mapBoardObjectsToFlow(previewObjects);
-    if (selectedIdSet.size === 0) {
-      return scene;
-    }
-    const edges = scene.edges.map((edge) =>
-      selectedIdSet.has(edge.id)
-        ? {
-            ...edge,
-            style: {
-              ...edge.style,
-              strokeWidth: ((edge.style?.strokeWidth as number | undefined) ?? 2) + 1.5,
-              filter: "drop-shadow(0 0 4px rgba(59, 91, 253, 0.55))",
-            },
-          }
-        : edge,
-    );
-    return { nodes: scene.nodes, edges };
-  }, [previewObjects, selectedIdSet]);
+  // Incremental mapping decoupled from selection state: only changed objects and attached
+  // connectors produce new React Flow node objects.
+  const flowScene = useMemo(
+    () => flowMapper.map(previewObjects),
+    [flowMapper, previewObjects],
+  );
 
   const toLocalPoint = useCallback((clientX: number, clientY: number): Point | null => {
     const element = containerRef.current;
@@ -265,13 +332,8 @@ function ReactFlowBoardInner({
         zoomRafRef.current = null;
         transientStore?.setViewport(currentViewportRef.current);
         onZoomChange?.(pendingZoomRef.current);
-        setOverlayViewport((prev) =>
-          Math.abs(prev.zoom - currentViewportRef.current.zoom) > 0.0005 ||
-          Math.abs(prev.x - currentViewportRef.current.x) > 0.25 ||
-          Math.abs(prev.y - currentViewportRef.current.y) > 0.25
-            ? { ...currentViewportRef.current }
-            : prev,
-        );
+        const nextZoom = currentViewportRef.current.zoom;
+        setGridZoom((prev) => (Math.abs(prev - nextZoom) > 0.015 ? nextZoom : prev));
       });
     },
     [onZoomChange, transientStore],
@@ -284,7 +346,7 @@ function ReactFlowBoardInner({
       pendingZoomRef.current = next.zoom;
       transientStore?.setViewport(next);
       onZoomChange?.(next.zoom);
-      setOverlayViewport(next);
+      setGridZoom((prev) => (Math.abs(prev - next.zoom) > 0.015 ? next.zoom : prev));
       void reactFlow.setViewport(next, { duration });
     },
     [onZoomChange, reactFlow, transientStore],
@@ -400,129 +462,36 @@ function ReactFlowBoardInner({
       if (zoomRafRef.current !== null) {
         window.cancelAnimationFrame(zoomRafRef.current);
       }
+      if (initRafRef.current !== null) {
+        window.cancelAnimationFrame(initRafRef.current);
+      }
+      if (gestureRafRef.current !== null) {
+        window.cancelAnimationFrame(gestureRafRef.current);
+      }
+      if (createHoverRafRef.current !== null) {
+        window.cancelAnimationFrame(createHoverRafRef.current);
+      }
       if (attachPulseTimerRef.current !== null) {
         window.clearTimeout(attachPulseTimerRef.current);
       }
     };
   }, []);
 
-  const finishGesture = useCallback(
-    (pointerId: number) => {
-      const activeResize = resizePreviewRef.current;
-      if (activeResize && activeResize.pointerId === pointerId) {
-        resizePreviewRef.current = null;
-        setResizePreview(null);
-        setSnapGuides([]);
-        transientStore?.setIsInteracting(false);
-
-        if (activeResize.kind === "box") {
-          const changed =
-            activeResize.currentRect.x !== activeResize.initialRect.x ||
-            activeResize.currentRect.y !== activeResize.initialRect.y ||
-            activeResize.currentRect.width !== activeResize.initialRect.width ||
-            activeResize.currentRect.height !== activeResize.initialRect.height;
-          if (changed) {
-            onResizeObject?.(activeResize.objectId, activeResize.currentRect);
-          }
-        } else {
-          const coordsChanged =
-            activeResize.currentStart.x !== activeResize.initialStart.x ||
-            activeResize.currentStart.y !== activeResize.initialStart.y ||
-            activeResize.currentEnd.x !== activeResize.initialEnd.x ||
-            activeResize.currentEnd.y !== activeResize.initialEnd.y;
-          const connectionChanged =
-            activeResize.currentSourceId !== activeResize.initialSourceId ||
-            activeResize.currentTargetId !== activeResize.initialTargetId ||
-            !anchorsEqual(activeResize.currentStartAnchor, activeResize.initialStartAnchor) ||
-            !anchorsEqual(activeResize.currentEndAnchor, activeResize.initialEndAnchor);
-
-          if (coordsChanged || connectionChanged) {
-            onResizeConnector?.(
-              activeResize.objectId,
-              activeResize.currentStart,
-              activeResize.currentEnd,
-              {
-                sourceId: activeResize.currentSourceId,
-                targetId: activeResize.currentTargetId,
-                startAnchor: activeResize.currentStartAnchor,
-                endAnchor: activeResize.currentEndAnchor,
-              },
-            );
-            const attachedPoint =
-              activeResize.handle === "start" && activeResize.currentSourceId
-                ? activeResize.currentStart
-                : activeResize.handle === "end" && activeResize.currentTargetId
-                  ? activeResize.currentEnd
-                  : null;
-            if (attachedPoint) {
-              triggerAttachPulse(attachedPoint);
-            }
-          }
-        }
-        return;
+  const getCachedSnapCandidates = useCallback(
+    (excludedIds: readonly string[], excludedSet: ReadonlySet<string>) => {
+      const excludedKey = excludedIds.length === 1 ? excludedIds[0]! : [...excludedIds].sort().join("\0");
+      if (snapCandidatesRef.current && snapCandidatesRef.current.excludedKey === excludedKey) {
+        return snapCandidatesRef.current.rects;
       }
-
-      const activeDrag = dragPreviewRef.current;
-      if (activeDrag && activeDrag.pointerId === pointerId) {
-        dragPreviewRef.current = null;
-        setDragPreview(null);
-        setSnapGuides([]);
-        transientStore?.setIsInteracting(false);
-
-        const outcome = resolveDragPointerUp(activeDrag, selectedIdsRef.current);
-        switch (outcome.kind) {
-          case "move":
-            onMoveObjects?.(outcome.objectIds, outcome.delta);
-            break;
-          case "toggle_select":
-          case "select_single":
-            onSelectedObjectIdsChange?.(outcome.nextSelectedIds);
-            break;
-          case "noop":
-            break;
-        }
-        return;
-      }
-
-      const activeMarquee = marqueePreviewRef.current;
-      if (activeMarquee && activeMarquee.pointerId === pointerId) {
-        marqueePreviewRef.current = null;
-        setMarqueePreview(null);
-        transientStore?.setIsInteracting(false);
-
-        if (!activeMarquee.hasMoved && activeMarquee.mode === "replace") {
-          onSelectedObjectIdsChange?.([]);
-          onEditingObjectIdChange?.(null);
-        }
-      }
+      const rects = collectSnapCandidates(store.getObjects(), excludedSet);
+      snapCandidatesRef.current = { excludedKey, rects };
+      return rects;
     },
-    [
-      onEditingObjectIdChange,
-      onMoveObjects,
-      onResizeConnector,
-      onResizeObject,
-      onSelectedObjectIdsChange,
-      transientStore,
-      triggerAttachPulse,
-    ],
+    [store],
   );
 
-  // Track drag, resize, and marquee gestures on window instead of using ancestor
-  // setPointerCapture, which retargets pointerup/click/dblclick away from child nodes.
-  const hasActiveGesture = Boolean(dragPreview) || Boolean(resizePreview) || Boolean(marqueePreview);
-
-  useEffect(() => {
-    if (!hasActiveGesture) {
-      return;
-    }
-
-    const handleWindowPointerMove = (event: PointerEvent) => {
-      // Safety net: if a mouse button release happened outside the browser window, commit/end.
-      if (event.pointerType === "mouse" && event.buttons === 0) {
-        finishGesture(event.pointerId);
-        return;
-      }
-
+  const processGesturePointerMove = useCallback(
+    (event: PendingPointerMove) => {
       const localPoint = toLocalPoint(event.clientX, event.clientY);
       if (!localPoint) {
         return;
@@ -543,8 +512,9 @@ function ReactFlowBoardInner({
             activeResize.minSize,
           );
           if (snapEnabledRef.current && !event.altKey) {
-            const excluded = new Set([activeResize.objectId]);
-            const candidates = collectSnapCandidates(store.getObjects(), excluded);
+            const excludedIds = [activeResize.objectId];
+            const excluded = new Set(excludedIds);
+            const candidates = getCachedSnapCandidates(excludedIds, excluded);
             const threshold = getSnapThresholdWorld(currentViewportRef.current.zoom);
             const snapped = computeSnapForResize(
               currentRect,
@@ -693,7 +663,7 @@ function ReactFlowBoardInner({
               });
             const groupBounds = getRectBounds(movingRects);
             if (groupBounds) {
-              const candidates = collectSnapCandidates(allObjects, movingSet);
+              const candidates = getCachedSnapCandidates(updated.objectIds, movingSet);
               const threshold = getSnapThresholdWorld(currentViewportRef.current.zoom);
               const snapped = computeSnapForMove(groupBounds, candidates, threshold);
               if (snapped.guides.length > 0) {
@@ -743,8 +713,166 @@ function ReactFlowBoardInner({
             hitIds,
             updated.mode,
           );
-          onSelectedObjectIdsChange?.(nextIds);
+          if (!areIdArraysEqual(selectedIdsRef.current, nextIds)) {
+            onSelectedObjectIdsChange?.(nextIds);
+          }
         }
+      }
+    },
+    [getCachedSnapCandidates, onSelectedObjectIdsChange, store, toLocalPoint, transientStore],
+  );
+
+  const finishGesture = useCallback(
+    (pointerId: number) => {
+      if (gestureRafRef.current !== null) {
+        window.cancelAnimationFrame(gestureRafRef.current);
+        gestureRafRef.current = null;
+      }
+      const pendingMove = pendingGestureMoveRef.current;
+      pendingGestureMoveRef.current = null;
+      if (pendingMove && pendingMove.pointerId === pointerId) {
+        processGesturePointerMove(pendingMove);
+      }
+
+      snapCandidatesRef.current = null;
+
+      const activeResize = resizePreviewRef.current;
+      if (activeResize && activeResize.pointerId === pointerId) {
+        resizePreviewRef.current = null;
+        setResizePreview(null);
+        setSnapGuides([]);
+        transientStore?.setIsInteracting(false);
+
+        if (activeResize.kind === "box") {
+          const changed =
+            activeResize.currentRect.x !== activeResize.initialRect.x ||
+            activeResize.currentRect.y !== activeResize.initialRect.y ||
+            activeResize.currentRect.width !== activeResize.initialRect.width ||
+            activeResize.currentRect.height !== activeResize.initialRect.height;
+          if (changed) {
+            onResizeObject?.(activeResize.objectId, activeResize.currentRect);
+          }
+        } else {
+          const coordsChanged =
+            activeResize.currentStart.x !== activeResize.initialStart.x ||
+            activeResize.currentStart.y !== activeResize.initialStart.y ||
+            activeResize.currentEnd.x !== activeResize.initialEnd.x ||
+            activeResize.currentEnd.y !== activeResize.initialEnd.y;
+          const connectionChanged =
+            activeResize.currentSourceId !== activeResize.initialSourceId ||
+            activeResize.currentTargetId !== activeResize.initialTargetId ||
+            !anchorsEqual(activeResize.currentStartAnchor, activeResize.initialStartAnchor) ||
+            !anchorsEqual(activeResize.currentEndAnchor, activeResize.initialEndAnchor);
+
+          if (coordsChanged || connectionChanged) {
+            onResizeConnector?.(
+              activeResize.objectId,
+              activeResize.currentStart,
+              activeResize.currentEnd,
+              {
+                sourceId: activeResize.currentSourceId,
+                targetId: activeResize.currentTargetId,
+                startAnchor: activeResize.currentStartAnchor,
+                endAnchor: activeResize.currentEndAnchor,
+              },
+            );
+            const attachedPoint =
+              activeResize.handle === "start" && activeResize.currentSourceId
+                ? activeResize.currentStart
+                : activeResize.handle === "end" && activeResize.currentTargetId
+                  ? activeResize.currentEnd
+                  : null;
+            if (attachedPoint) {
+              triggerAttachPulse(attachedPoint);
+            }
+          }
+        }
+        return;
+      }
+
+      const activeDrag = dragPreviewRef.current;
+      if (activeDrag && activeDrag.pointerId === pointerId) {
+        dragPreviewRef.current = null;
+        setDragPreview(null);
+        setSnapGuides([]);
+        transientStore?.setIsInteracting(false);
+
+        const outcome = resolveDragPointerUp(activeDrag, selectedIdsRef.current);
+        switch (outcome.kind) {
+          case "move":
+            onMoveObjects?.(outcome.objectIds, outcome.delta);
+            break;
+          case "toggle_select":
+          case "select_single":
+            if (!areIdArraysEqual(selectedIdsRef.current, outcome.nextSelectedIds)) {
+              onSelectedObjectIdsChange?.(outcome.nextSelectedIds);
+            }
+            break;
+          case "noop":
+            break;
+        }
+        return;
+      }
+
+      const activeMarquee = marqueePreviewRef.current;
+      if (activeMarquee && activeMarquee.pointerId === pointerId) {
+        marqueePreviewRef.current = null;
+        setMarqueePreview(null);
+        transientStore?.setIsInteracting(false);
+
+        if (!activeMarquee.hasMoved && activeMarquee.mode === "replace") {
+          if (selectedIdsRef.current.length > 0) {
+            onSelectedObjectIdsChange?.([]);
+          }
+          onEditingObjectIdChange?.(null);
+        }
+      }
+    },
+    [
+      onEditingObjectIdChange,
+      onMoveObjects,
+      onResizeConnector,
+      onResizeObject,
+      onSelectedObjectIdsChange,
+      processGesturePointerMove,
+      transientStore,
+      triggerAttachPulse,
+    ],
+  );
+
+  // Track drag, resize, and marquee gestures on window instead of using ancestor
+  // setPointerCapture, which retargets pointerup/click/dblclick away from child nodes.
+  const hasActiveGesture = Boolean(dragPreview) || Boolean(resizePreview) || Boolean(marqueePreview);
+
+  useEffect(() => {
+    if (!hasActiveGesture) {
+      return;
+    }
+
+    const handleWindowPointerMove = (event: PointerEvent) => {
+      // Safety net: if a mouse button release happened outside the browser window, commit/end.
+      if (event.pointerType === "mouse" && event.buttons === 0) {
+        finishGesture(event.pointerId);
+        return;
+      }
+
+      pendingGestureMoveRef.current = {
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        altKey: event.altKey,
+        pointerType: event.pointerType,
+        buttons: event.buttons,
+      };
+      if (gestureRafRef.current === null) {
+        gestureRafRef.current = window.requestAnimationFrame(() => {
+          gestureRafRef.current = null;
+          const move = pendingGestureMoveRef.current;
+          pendingGestureMoveRef.current = null;
+          if (move) {
+            processGesturePointerMove(move);
+          }
+        });
       }
     };
 
@@ -770,15 +898,7 @@ function ReactFlowBoardInner({
       window.removeEventListener("pointerup", handleWindowPointerUp);
       window.removeEventListener("pointercancel", handleWindowPointerCancel);
     };
-  }, [
-    clearTransientInteractions,
-    finishGesture,
-    hasActiveGesture,
-    onSelectedObjectIdsChange,
-    store,
-    toLocalPoint,
-    transientStore,
-  ]);
+  }, [clearTransientInteractions, finishGesture, hasActiveGesture, processGesturePointerMove]);
 
   const isHandPanActive = toolMode === "hand" || isSpacePressed;
   const isCreateOverlayActive = isCreationTool(toolMode) && !isSpacePressed;
@@ -1067,9 +1187,7 @@ function ReactFlowBoardInner({
 
   const interactionValue = useMemo(
     () => ({
-      selectedObjectIds: selectedIdSet,
-      activeDragObjectIds,
-      editingObjectId,
+      interactionStore,
       isSelectMode,
       onObjectPointerDown: handleObjectPointerDown,
       onObjectContextMenu: handleObjectContextMenu,
@@ -1078,15 +1196,13 @@ function ReactFlowBoardInner({
       onFinishEdit: handleFinishEdit,
     }),
     [
-      activeDragObjectIds,
-      editingObjectId,
       handleCommitObject,
       handleFinishEdit,
       handleObjectContextMenu,
       handleObjectPointerDown,
       handleStartEdit,
+      interactionStore,
       isSelectMode,
-      selectedIdSet,
     ],
   );
 
@@ -1115,7 +1231,7 @@ function ReactFlowBoardInner({
         const startAnchor = startHit
           ? resolveAnchorFromTarget(startHit, cardinalSnapWorld)
           : undefined;
-        setHoveredAttachment(
+        updateHoveredAttachment(
           startHit
             ? { target: startHit, allPorts: getCardinalAttachmentPoints(startHit.object) }
             : null,
@@ -1133,69 +1249,93 @@ function ReactFlowBoardInner({
 
       setDragCreation({ toolMode, startWorld: rawStartWorld, currentWorld: rawStartWorld, viewport });
     },
-    [store, toLocalPoint, toolMode],
+    [store, toLocalPoint, toolMode, updateHoveredAttachment],
   );
 
   const handleCreatePointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      const localPoint = toLocalPoint(event.clientX, event.clientY);
-      if (!localPoint) {
+      pendingCreateMoveRef.current = {
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        altKey: event.altKey,
+        pointerType: event.pointerType,
+        buttons: event.buttons,
+      };
+      if (createHoverRafRef.current !== null) {
         return;
       }
+      createHoverRafRef.current = window.requestAnimationFrame(() => {
+        createHoverRafRef.current = null;
+        const move = pendingCreateMoveRef.current;
+        pendingCreateMoveRef.current = null;
+        if (!move) {
+          return;
+        }
+        const localPoint = toLocalPoint(move.clientX, move.clientY);
+        if (!localPoint) {
+          return;
+        }
 
-      if (!dragCreation) {
-        if (toolMode === "connector") {
-          const viewport = currentViewportRef.current;
-          const worldPoint = screenToWorld(localPoint, viewport);
-          const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(viewport.zoom);
-          const hit = findBestAttachmentTarget(worldPoint, store.getObjects(), {
+        if (!dragCreation) {
+          if (toolMode === "connector") {
+            const viewport = currentViewportRef.current;
+            const worldPoint = screenToWorld(localPoint, viewport);
+            const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(viewport.zoom);
+            const hit = findBestAttachmentTarget(worldPoint, store.getObjects(), {
+              thresholdWorld,
+              cardinalSnapWorld,
+            });
+            updateHoveredAttachment(
+              hit ? { target: hit, allPorts: getCardinalAttachmentPoints(hit.object) } : null,
+            );
+          }
+          return;
+        }
+
+        const rawCurrentWorld = screenToWorld(localPoint, dragCreation.viewport);
+        if (dragCreation.toolMode === "connector") {
+          const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(
+            dragCreation.viewport.zoom,
+          );
+          const endHit = findBestAttachmentTarget(rawCurrentWorld, store.getObjects(), {
             thresholdWorld,
             cardinalSnapWorld,
+            excludeIds: dragCreation.sourceId ? [dragCreation.sourceId] : undefined,
           });
-          setHoveredAttachment(
-            hit ? { target: hit, allPorts: getCardinalAttachmentPoints(hit.object) } : null,
+          updateHoveredAttachment(
+            endHit ? { target: endHit, allPorts: getCardinalAttachmentPoints(endHit.object) } : null,
           );
+          const endWorld = endHit ? endHit.point : rawCurrentWorld;
+          const endAnchor = endHit
+            ? resolveAnchorFromTarget(endHit, cardinalSnapWorld)
+            : undefined;
+          setDragCreation((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  currentWorld: endWorld,
+                  ...(endHit ? { targetId: endHit.objectId } : { targetId: undefined }),
+                  ...(endAnchor ? { endAnchor } : { endAnchor: undefined }),
+                }
+              : null,
+          );
+          return;
         }
-        return;
-      }
 
-      const rawCurrentWorld = screenToWorld(localPoint, dragCreation.viewport);
-      if (dragCreation.toolMode === "connector") {
-        const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(
-          dragCreation.viewport.zoom,
-        );
-        const endHit = findBestAttachmentTarget(rawCurrentWorld, store.getObjects(), {
-          thresholdWorld,
-          cardinalSnapWorld,
-          excludeIds: dragCreation.sourceId ? [dragCreation.sourceId] : undefined,
-        });
-        setHoveredAttachment(
-          endHit ? { target: endHit, allPorts: getCardinalAttachmentPoints(endHit.object) } : null,
-        );
-        const endWorld = endHit ? endHit.point : rawCurrentWorld;
-        const endAnchor = endHit
-          ? resolveAnchorFromTarget(endHit, cardinalSnapWorld)
-          : undefined;
-        setDragCreation((prev) =>
-          prev
-            ? {
-                ...prev,
-                currentWorld: endWorld,
-                ...(endHit ? { targetId: endHit.objectId } : { targetId: undefined }),
-                ...(endAnchor ? { endAnchor } : { endAnchor: undefined }),
-              }
-            : null,
-        );
-        return;
-      }
-
-      setDragCreation((prev) => (prev ? { ...prev, currentWorld: rawCurrentWorld } : null));
+        setDragCreation((prev) => (prev ? { ...prev, currentWorld: rawCurrentWorld } : null));
+      });
     },
-    [dragCreation, store, toLocalPoint, toolMode],
+    [dragCreation, store, toLocalPoint, toolMode, updateHoveredAttachment],
   );
 
   const handleCreatePointerUp = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (createHoverRafRef.current !== null) {
+        window.cancelAnimationFrame(createHoverRafRef.current);
+        createHoverRafRef.current = null;
+      }
+      pendingCreateMoveRef.current = null;
       if (!dragCreation || !isCreationTool(toolMode) || dragCreation.toolMode !== toolMode) {
         return;
       }
@@ -1249,8 +1389,8 @@ function ReactFlowBoardInner({
   );
 
   const gridMetrics = useMemo(
-    () => computeGridMetrics(overlayViewport, { mode: gridMode }),
-    [gridMode, overlayViewport],
+    () => computeGridMetrics({ x: 0, y: 0, zoom: gridZoom }, { mode: gridMode }),
+    [gridMode, gridZoom],
   );
 
   // Only lock panOnDrag/panOnScroll once movement actually begins so simple clicks
@@ -1316,7 +1456,8 @@ function ReactFlowBoardInner({
             const size = containerSizeRef.current;
             if (!hasInitializedRef.current && size.width > 0 && size.height > 0) {
               hasInitializedRef.current = true;
-              window.requestAnimationFrame(() => {
+              initRafRef.current = window.requestAnimationFrame(() => {
+                initRafRef.current = null;
                 fitToContent(false);
               });
             }
@@ -1376,7 +1517,7 @@ function ReactFlowBoardInner({
               gap={gridMetrics.minor.spacingWorld}
               size={Math.max(
                 1.1,
-                Math.min(2.2, 1.5 / Math.sqrt(Math.max(0.2, overlayViewport.zoom))),
+                Math.min(2.2, 1.5 / Math.sqrt(Math.max(0.2, gridZoom))),
               )}
               color={`rgba(148, 163, 184, ${Math.min(0.7, gridMetrics.minor.opacity * 0.72).toFixed(3)})`}
             />
@@ -1402,7 +1543,7 @@ function ReactFlowBoardInner({
           objects={previewObjects}
           selectedObjectIds={selectedObjectIds}
           editingObjectId={editingObjectId}
-          viewport={overlayViewport}
+          transientStore={transientStore}
           isSelectMode={isSelectMode}
           dragPreview={dragPreview}
           resizePreview={resizePreview}
@@ -1422,13 +1563,23 @@ function ReactFlowBoardInner({
             onPointerMove={handleCreatePointerMove}
             onPointerUp={handleCreatePointerUp}
             onPointerLeave={() => {
+              if (createHoverRafRef.current !== null) {
+                window.cancelAnimationFrame(createHoverRafRef.current);
+                createHoverRafRef.current = null;
+              }
+              pendingCreateMoveRef.current = null;
               if (!dragCreation) {
-                setHoveredAttachment(null);
+                updateHoveredAttachment(null);
               }
             }}
             onPointerCancel={() => {
+              if (createHoverRafRef.current !== null) {
+                window.cancelAnimationFrame(createHoverRafRef.current);
+                createHoverRafRef.current = null;
+              }
+              pendingCreateMoveRef.current = null;
               setDragCreation(null);
-              setHoveredAttachment(null);
+              updateHoveredAttachment(null);
             }}
           >
             {previewScreen?.kind === "rect" && (

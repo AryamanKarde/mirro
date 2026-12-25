@@ -210,16 +210,6 @@ body,
 }
 
 /* Board object custom nodes */
-.board-hidden-handle {
-  opacity: 0;
-  width: 1px;
-  height: 1px;
-  min-width: 0;
-  min-height: 0;
-  border: none;
-  pointer-events: none;
-}
-
 .board-frame {
   position: relative;
   border: 1.5px solid var(--border-strong);
@@ -1631,22 +1621,33 @@ body,
   color: var(--text-primary);
 }
 
-.minimap-svg {
+.minimap-stage {
+  position: relative;
   display: block;
+  overflow: hidden;
   background-color: #fafbfc;
   cursor: crosshair;
   touch-action: none;
 }
 
-.minimap-svg.is-dragging {
+.minimap-stage.is-dragging {
   cursor: grabbing;
 }
 
-.minimap-viewport-rect {
-  fill: rgba(59, 91, 253, 0.1);
-  stroke: var(--accent);
-  stroke-width: 1.5;
+.minimap-canvas {
+  display: block;
   pointer-events: none;
+}
+
+.minimap-viewport-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+  background-color: rgba(59, 91, 253, 0.1);
+  pointer-events: none;
+  will-change: transform;
 }
 
 /* Buttons & Tooltips */

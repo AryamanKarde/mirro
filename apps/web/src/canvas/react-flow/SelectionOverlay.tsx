@@ -1,4 +1,5 @@
 import {
+  DEFAULT_VIEWPORT,
   buildObjectsByIdMap,
   getBoardObjectBounds,
   getCardinalAttachmentPoints,
@@ -19,6 +20,7 @@ import type {
   SnapGuide,
   Viewport,
 } from "@mirro/canvas-engine";
+import { memo, useCallback, useMemo, useSyncExternalStore } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type {
   DragPreviewState,
@@ -26,6 +28,14 @@ import type {
   ResizePreviewState,
 } from "../interaction-state.js";
 import { getResizeCursor } from "../interaction-state.js";
+import type { BoardTransientStore } from "../transient-store.js";
+
+/**
+ * Cap per-object screen-space `.selection-box` DOM overlays so selecting thousands
+ * of objects (e.g. Ctrl+A on a 2,000-object board) keeps pan/zoom/drag responsive
+ * using the group bounding box instead of mounting 2,000 extra DOM nodes.
+ */
+export const MAX_INDIVIDUAL_SELECTION_BOXES = 200;
 
 const BOX_HANDLES: readonly { handle: ResizeHandle; xRatio: number; yRatio: number }[] = [
   { handle: "nw", xRatio: 0, yRatio: 0 },
@@ -47,7 +57,8 @@ export interface SelectionOverlayProps {
   objects: readonly BoardObject[];
   selectedObjectIds: readonly string[];
   editingObjectId: string | null;
-  viewport: Viewport;
+  transientStore?: BoardTransientStore | undefined;
+  viewport?: Viewport | undefined;
   isSelectMode: boolean;
   dragPreview: DragPreviewState | null;
   resizePreview: ResizePreviewState | null;
@@ -62,6 +73,10 @@ export interface SelectionOverlayProps {
     event: ReactPointerEvent,
   ) => void;
 }
+
+const NOOP_SUBSCRIBE = () => () => {};
+const DEFAULT_VP_SNAPSHOT = { viewport: DEFAULT_VIEWPORT, containerSize: { width: 0, height: 0 } };
+const GET_DEFAULT_VP = () => DEFAULT_VP_SNAPSHOT;
 
 function TargetOutline({ target, viewport }: { target: AttachmentTarget; viewport: Viewport }) {
   const object = target.object;
@@ -141,17 +156,17 @@ function TargetOutline({ target, viewport }: { target: AttachmentTarget; viewpor
 /**
  * Zoom-independent screen-space overlay rendering selection borders, multi-selection
  * group bounding boxes, 8-direction resize handles, draggable connector endpoint
- * handles (for both attached and detached connectors), attachment port/snap
- * indicators, lock badges, and active marquee selection rectangles.
+ * handles, attachment port/snap indicators, lock badges, and marquee rectangles.
  *
- * Expects `objects` to already reflect transient drag/resize previews
- * (via `applyTransientPreviews`) so deltas are never applied twice.
+ * Subscribes directly to `transientStore` so panning/zooming never re-renders the
+ * parent ReactFlowBoard tree.
  */
-export function SelectionOverlay({
+function SelectionOverlayComponent({
   objects,
   selectedObjectIds,
   editingObjectId,
-  viewport,
+  transientStore,
+  viewport: viewportProp,
   isSelectMode,
   dragPreview,
   resizePreview,
@@ -162,79 +177,60 @@ export function SelectionOverlay({
   onStartBoxResize,
   onStartConnectorResize,
 }: SelectionOverlayProps) {
-  const selectedSet = new Set(selectedObjectIds);
-  const selectedObjects = objects.filter((object) => selectedSet.has(object.id));
+  const subscribeViewport = useCallback(
+    (listener: () => void) =>
+      transientStore ? transientStore.subscribeViewport(listener) : NOOP_SUBSCRIBE(),
+    [transientStore],
+  );
+  const getViewportSnapshot = useCallback(
+    () => (transientStore ? transientStore.getViewportSnapshot() : GET_DEFAULT_VP()),
+    [transientStore],
+  );
+  const subscribedSnapshot = useSyncExternalStore(
+    subscribeViewport,
+    getViewportSnapshot,
+    getViewportSnapshot,
+  );
+  const viewport = viewportProp ?? subscribedSnapshot.viewport;
+
+  const { selectedObjects, selectedWorldRects, groupWorldBounds } = useMemo(() => {
+    if (selectedObjectIds.length === 0) {
+      return {
+        selectedObjects: [] as readonly BoardObject[],
+        selectedWorldRects: [] as readonly { object: BoardObject; worldRect: ReturnType<typeof getBoardObjectBounds> }[],
+        groupWorldBounds: null,
+      };
+    }
+    const selectedSet = new Set(selectedObjectIds);
+    const matched: BoardObject[] = [];
+    const rects: { object: BoardObject; worldRect: ReturnType<typeof getBoardObjectBounds> }[] = [];
+    for (const object of objects) {
+      if (selectedSet.has(object.id)) {
+        matched.push(object);
+        rects.push({ object, worldRect: getBoardObjectBounds(object) });
+      }
+    }
+    const groupBounds =
+      rects.length > 1 ? getRectBounds(rects.map((item) => item.worldRect)) : null;
+    return {
+      selectedObjects: matched,
+      selectedWorldRects: rects,
+      groupWorldBounds: groupBounds,
+    };
+  }, [objects, selectedObjectIds]);
+
   const isSingle = selectedObjects.length === 1;
   const singleObject = isSingle ? (selectedObjects[0] ?? null) : null;
   const isDragging = Boolean(dragPreview?.hasMoved);
-
-  const selectedWorldRects = selectedObjects.map((object) => ({
-    object,
-    worldRect: getBoardObjectBounds(object),
-  }));
-
-  const groupWorldBounds =
-    selectedWorldRects.length > 1
-      ? getRectBounds(selectedWorldRects.map((item) => item.worldRect))
-      : null;
-
   const singleConnector = singleObject?.type === "connector" ? singleObject : null;
 
-  const showBoxHandles =
-    isSelectMode &&
-    singleObject !== null &&
-    singleObject.type !== "connector" &&
-    !singleObject.locked &&
-    editingObjectId !== singleObject.id &&
-    !isDragging;
-
-  // All unlocked single-selected connectors expose draggable endpoint handles
-  // so users can disconnect, reposition, and reconnect either endpoint.
-  const showConnectorHandles =
-    isSelectMode && singleConnector !== null && !singleConnector.locked && !isDragging;
-
-  const singleScreenRect =
-    selectedWorldRects.length === 1 && selectedWorldRects[0]
-      ? worldRectToScreen(selectedWorldRects[0].worldRect, viewport)
-      : null;
-
-  const objectsById = singleConnector ? buildObjectsByIdMap(objects) : null;
-  const resolvedSingleConnector =
-    singleConnector && objectsById
-      ? resolveConnectorEndpoints(singleConnector, objectsById)
-      : null;
-
-  const connectorEndpointsScreen: {
-    start: Point;
-    end: Point;
-    sourceAttached: boolean;
-    targetAttached: boolean;
-  } | null = (() => {
-    if (!singleConnector || !resolvedSingleConnector) {
+  const resolvedSingleConnector = useMemo(() => {
+    if (!singleConnector) {
       return null;
     }
-    const start = resolvedSingleConnector.start;
-    const end = resolvedSingleConnector.end;
-    const sourceAttached = resolvedSingleConnector.sourceResolved;
-    const targetAttached = resolvedSingleConnector.targetResolved;
-
-    return {
-      start: worldToScreen(start, viewport),
-      end: worldToScreen(end, viewport),
-      sourceAttached,
-      targetAttached,
-    };
-  })();
-
-  const activeSnapFeedback: HoveredAttachmentFeedback | null = (() => {
-    if (resizePreview?.kind === "connector" && resizePreview.snapTarget) {
-      return {
-        target: resizePreview.snapTarget,
-        allPorts: getCardinalAttachmentPoints(resizePreview.snapTarget.object),
-      };
-    }
-    return hoveredAttachment;
-  })();
+    const objectsById = buildObjectsByIdMap(objects);
+    return resolveConnectorEndpoints(singleConnector, objectsById);
+  }, [objects, singleConnector]);
 
   const marqueeScreenRect =
     marqueePreview?.hasMoved
@@ -243,6 +239,16 @@ export function SelectionOverlay({
           viewport,
         )
       : null;
+
+  const activeSnapFeedback: HoveredAttachmentFeedback | null = useMemo(() => {
+    if (resizePreview?.kind === "connector" && resizePreview.snapTarget) {
+      return {
+        target: resizePreview.snapTarget,
+        allPorts: getCardinalAttachmentPoints(resizePreview.snapTarget.object),
+      };
+    }
+    return hoveredAttachment;
+  }, [hoveredAttachment, resizePreview]);
 
   if (
     selectedObjects.length === 0 &&
@@ -253,6 +259,34 @@ export function SelectionOverlay({
   ) {
     return null;
   }
+
+  const showBoxHandles =
+    isSelectMode &&
+    singleObject !== null &&
+    singleObject.type !== "connector" &&
+    !singleObject.locked &&
+    editingObjectId !== singleObject.id &&
+    !isDragging;
+
+  const showConnectorHandles =
+    isSelectMode && singleConnector !== null && !singleConnector.locked && !isDragging;
+
+  const singleScreenRect =
+    selectedWorldRects.length === 1 && selectedWorldRects[0]
+      ? worldRectToScreen(selectedWorldRects[0].worldRect, viewport)
+      : null;
+
+  const connectorEndpointsScreen =
+    singleConnector && resolvedSingleConnector
+      ? {
+          start: worldToScreen(resolvedSingleConnector.start, viewport),
+          end: worldToScreen(resolvedSingleConnector.end, viewport),
+          sourceAttached: resolvedSingleConnector.sourceResolved,
+          targetAttached: resolvedSingleConnector.targetResolved,
+        }
+      : null;
+
+  const showIndividualBoxes = selectedWorldRects.length <= MAX_INDIVIDUAL_SELECTION_BOXES;
 
   return (
     <div className="selection-overlay" aria-hidden="true">
@@ -329,30 +363,31 @@ export function SelectionOverlay({
         );
       })()}
 
-      {/* Individual selected object outlines */}
-      {selectedWorldRects.map(({ object, worldRect }) => {
-        if (object.type === "connector" && isSingle) {
-          return null;
-        }
-        const screenRect = worldRectToScreen(worldRect, viewport);
-        const pad = isSingle ? 0 : 2;
-        return (
-          <div
-            key={object.id}
-            className={`selection-box ${object.locked ? "is-locked" : ""} ${!isSingle ? "is-member" : ""}`}
-            style={{
-              left: screenRect.x - pad,
-              top: screenRect.y - pad,
-              width: Math.max(1, screenRect.width + pad * 2),
-              height: Math.max(1, screenRect.height + pad * 2),
-            }}
-          >
-            {isSingle && object.locked && (
-              <span className="selection-lock-badge">Locked</span>
-            )}
-          </div>
-        );
-      })}
+      {/* Individual selected object outlines (capped for huge multi-selections) */}
+      {showIndividualBoxes &&
+        selectedWorldRects.map(({ object, worldRect }) => {
+          if (object.type === "connector" && isSingle) {
+            return null;
+          }
+          const screenRect = worldRectToScreen(worldRect, viewport);
+          const pad = isSingle ? 0 : 2;
+          return (
+            <div
+              key={object.id}
+              className={`selection-box ${object.locked ? "is-locked" : ""} ${!isSingle ? "is-member" : ""}`}
+              style={{
+                left: screenRect.x - pad,
+                top: screenRect.y - pad,
+                width: Math.max(1, screenRect.width + pad * 2),
+                height: Math.max(1, screenRect.height + pad * 2),
+              }}
+            >
+              {isSingle && object.locked && (
+                <span className="selection-lock-badge">Locked</span>
+              )}
+            </div>
+          );
+        })}
 
       {/* Multi-selection group bounding box */}
       {groupWorldBounds && (() => {
@@ -471,3 +506,5 @@ export function SelectionOverlay({
     </div>
   );
 }
+
+export const SelectionOverlay = memo(SelectionOverlayComponent);

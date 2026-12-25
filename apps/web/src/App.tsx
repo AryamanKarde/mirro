@@ -226,6 +226,26 @@ export function App() {
   const viewportRef = useRef<BoardViewportHandle | null>(null);
   const clipboardRef = useRef<BoardClipboardState | null>(null);
   const nextToastIdRef = useRef(2);
+  const fitRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (fitRafRef.current !== null) {
+        window.cancelAnimationFrame(fitRafRef.current);
+        fitRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleFitToContent = useCallback(() => {
+    if (fitRafRef.current !== null) {
+      window.cancelAnimationFrame(fitRafRef.current);
+    }
+    fitRafRef.current = window.requestAnimationFrame(() => {
+      fitRafRef.current = null;
+      viewportRef.current?.fitToContent();
+    });
+  }, []);
 
   const [toolMode, setToolMode] = useState<ToolMode>("select");
   const [gridMode, setGridMode] = useState<GridMode>("dots");
@@ -357,10 +377,8 @@ export function App() {
     setEditingObjectId(null);
     setContextMenu(null);
     setToolMode("select");
-    window.requestAnimationFrame(() => {
-      viewportRef.current?.fitToContent();
-    });
-  }, [history, store]);
+    scheduleFitToContent();
+  }, [history, scheduleFitToContent, store]);
 
   const handleExportBoard = useCallback(() => {
     try {
@@ -399,15 +417,30 @@ export function App() {
         "success",
         `Imported "${imported.meta.title}" (${imported.objects.length} ${imported.objects.length === 1 ? "object" : "objects"})`,
       );
-      window.requestAnimationFrame(() => {
-        viewportRef.current?.fitToContent();
-      });
+      scheduleFitToContent();
     },
-    [history, showToast, store],
+    [history, scheduleFitToContent, showToast, store],
   );
 
   const handleSelectedObjectIdsChange = useCallback((ids: readonly string[]) => {
-    setSelectedObjectIds(ids);
+    setSelectedObjectIds((current) => {
+      if (current === ids) {
+        return current;
+      }
+      if (current.length === ids.length) {
+        let same = true;
+        for (let i = 0; i < current.length; i += 1) {
+          if (current[i] !== ids[i]) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          return current;
+        }
+      }
+      return ids;
+    });
   }, []);
 
   const handleUpdateObject = useCallback(

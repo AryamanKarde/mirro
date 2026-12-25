@@ -285,6 +285,7 @@ export function computeMoveUpdates(
   // Handle free-floating connectors directly, and collect single-ended connectors
   // whose free endpoint should translate with the selection.
   const connectorUpdatesHandled = new Set<string>();
+  let hasSingleEndedMove = false;
   for (const object of objects) {
     if (object.type !== "connector") {
       continue;
@@ -326,12 +327,19 @@ export function computeMoveUpdates(
         : { x: object.end.x + delta.x, y: object.end.y + delta.y };
       postMoveObjectsById.set(object.id, { ...object, start: nextStart, end: nextEnd });
       movedNonConnectorIds.add(sourceExists ? object.sourceId! : object.targetId!);
+      hasSingleEndedMove = true;
     }
   }
 
-  const objectsForConnectorSync = objects.map((object) =>
-    object.type === "connector" ? (postMoveObjectsById.get(object.id) ?? object) : object,
-  );
+  if (movedNonConnectorIds.size === 0) {
+    return updates;
+  }
+
+  const objectsForConnectorSync = hasSingleEndedMove
+    ? objects.map((object) =>
+        object.type === "connector" ? (postMoveObjectsById.get(object.id) ?? object) : object,
+      )
+    : objects;
   const attachedUpdates = computeAttachedConnectorUpdates(
     objectsForConnectorSync,
     movedNonConnectorIds,

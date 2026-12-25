@@ -659,6 +659,26 @@ export function findBestAttachmentTarget(
       continue;
     }
 
+    // Cheap conservative bounding-box reject before exact boundary/evolute math.
+    const halfW = Math.max(0.5, object.width / 2);
+    const halfH = Math.max(0.5, object.height / 2);
+    const cx = object.x + halfW;
+    const cy = object.y + halfH;
+    const rotationRad = getObjectRotationRadians(object);
+    let rejectHalfW = halfW;
+    let rejectHalfH = halfH;
+    if (Math.abs(rotationRad) > EPSILON) {
+      const radius = Math.hypot(halfW, halfH);
+      rejectHalfW = radius;
+      rejectHalfH = radius;
+    }
+    const dxBox = Math.max(0, Math.abs(worldPoint.x - cx) - rejectHalfW);
+    const dyBox = Math.max(0, Math.abs(worldPoint.y - cy) - rejectHalfH);
+    const rejectLimit = thresholdWorld + cardinalSnapWorld + 1;
+    if (dxBox * dxBox + dyBox * dyBox > rejectLimit * rejectLimit) {
+      continue;
+    }
+
     const projected = getNearestBoundaryPoint(object, worldPoint, cardinalSnapWorld);
     if (projected.isInside) {
       const candidate: AttachmentTarget = {

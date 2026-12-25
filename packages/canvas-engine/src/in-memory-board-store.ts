@@ -64,9 +64,11 @@ export class InMemoryBoardStore implements BoardStore {
   }
 
   private buildSnapshot(): BoardSnapshot {
+    // Structural sharing: objects stored internally are already defensively cloned on write,
+    // so unchanged object references stay stable across commits for O(1) diffing and memoization.
     return {
       meta: { ...this.meta },
-      objects: this.objects.map(cloneBoardObject),
+      objects: this.objects.slice(),
       version: this.version,
     };
   }

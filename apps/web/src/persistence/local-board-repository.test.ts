@@ -6,6 +6,7 @@ import {
 } from "@mirro/canvas-engine";
 import { describe, expect, it } from "vitest";
 import { sanitizeBoardFilename, validateImportedBoardJson } from "./board-io.js";
+import { createLargeBoardSnapshot } from "../testing/large-board-fixture.js";
 import { createLocalBoardRepository } from "./local-board-repository.js";
 import type { KeyValueStorage } from "./local-board-repository.js";
 
@@ -232,6 +233,25 @@ describe("LocalBoardRepository", () => {
       });
       expect(restoredStore.getBoardMeta().title).toBe("Final Board");
       expect(restoredStore.getObjects()).toEqual(baseStore.getObjects());
+    }
+  });
+
+  it("persists and restores a 2,000-object board snapshot faithfully", async () => {
+    const storage = createFakeStorage();
+    const repository = createLocalBoardRepository({ storage });
+    const snapshot = createLargeBoardSnapshot();
+    expect(snapshot.objects).toHaveLength(2000);
+
+    const saveResult = await repository.save(snapshot);
+    expect(saveResult.ok).toBe(true);
+
+    const loadResult = await repository.load(snapshot.meta.id);
+    expect(loadResult.status).toBe("found");
+    if (loadResult.status === "found") {
+      expect(loadResult.board.objects).toHaveLength(2000);
+      expect(loadResult.board.meta.title).toBe(snapshot.meta.title);
+      expect(loadResult.board.objects[0]).toEqual(snapshot.objects[0]);
+      expect(loadResult.board.objects[1999]).toEqual(snapshot.objects[1999]);
     }
   });
 });

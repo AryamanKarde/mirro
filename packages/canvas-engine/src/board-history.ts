@@ -95,10 +95,10 @@ function areObjectsEqualIgnoringTimestamp(a: BoardObject, b: BoardObject): boole
 
   const recordA = a as unknown as Record<string, unknown>;
   const recordB = b as unknown as Record<string, unknown>;
-  const keys = new Set([...Object.keys(recordA), ...Object.keys(recordB)]);
 
-  for (const key of keys) {
+  for (const key in recordA) {
     if (
+      !Object.prototype.hasOwnProperty.call(recordA, key) ||
       key === "updatedAt" ||
       key === "start" ||
       key === "end" ||
@@ -107,9 +107,23 @@ function areObjectsEqualIgnoringTimestamp(a: BoardObject, b: BoardObject): boole
     ) {
       continue;
     }
-    const valA = recordA[key];
-    const valB = recordB[key];
-    if (valA !== valB) {
+    if (recordA[key] !== recordB[key]) {
+      return false;
+    }
+  }
+
+  for (const key in recordB) {
+    if (
+      !Object.prototype.hasOwnProperty.call(recordB, key) ||
+      key === "updatedAt" ||
+      key === "start" ||
+      key === "end" ||
+      key === "startAnchor" ||
+      key === "endAnchor"
+    ) {
+      continue;
+    }
+    if (recordA[key] !== recordB[key]) {
       return false;
     }
   }
@@ -121,42 +135,76 @@ function diffSnapshots(
   before: BoardSnapshot,
   after: BoardSnapshot,
 ): { objectChanges: BoardObjectChange[]; metaChange: BoardMetaChange | undefined } {
-  const beforeMap = new Map<string, BoardObject>();
-  for (const obj of before.objects) {
-    beforeMap.set(obj.id, obj);
-  }
-
-  const afterMap = new Map<string, BoardObject>();
-  for (const obj of after.objects) {
-    afterMap.set(obj.id, obj);
-  }
-
   const objectChanges: BoardObjectChange[] = [];
+  const beforeObjects = before.objects;
+  const afterObjects = after.objects;
 
-  for (const obj of before.objects) {
-    const next = afterMap.get(obj.id);
-    if (!next) {
-      objectChanges.push({
-        id: obj.id,
-        before: cloneBoardObject(obj),
-        after: null,
-      });
-    } else if (!areObjectsEqualIgnoringTimestamp(obj, next)) {
-      objectChanges.push({
-        id: obj.id,
-        before: cloneBoardObject(obj),
-        after: cloneBoardObject(next),
-      });
+  // Fast path: most mutations (move, resize, text, style, lock, reorder) keep object count
+  // and array order intact. With structural sharing, unchanged slots match by reference (===)
+  // in O(N) with zero Map allocations.
+  let usedFastPath = false;
+  if (beforeObjects.length === afterObjects.length) {
+    usedFastPath = true;
+    for (let i = 0; i < beforeObjects.length; i += 1) {
+      const obj = beforeObjects[i]!;
+      const next = afterObjects[i]!;
+      if (obj === next) {
+        continue;
+      }
+      if (obj.id !== next.id) {
+        usedFastPath = false;
+        objectChanges.length = 0;
+        break;
+      }
+      if (!areObjectsEqualIgnoringTimestamp(obj, next)) {
+        objectChanges.push({
+          id: obj.id,
+          before: cloneBoardObject(obj),
+          after: cloneBoardObject(next),
+        });
+      }
     }
   }
 
-  for (const obj of after.objects) {
-    if (!beforeMap.has(obj.id)) {
-      objectChanges.push({
-        id: obj.id,
-        before: null,
-        after: cloneBoardObject(obj),
-      });
+  if (!usedFastPath) {
+    const beforeMap = new Map<string, BoardObject>();
+    for (const obj of beforeObjects) {
+      beforeMap.set(obj.id, obj);
+    }
+
+    const afterMap = new Map<string, BoardObject>();
+    for (const obj of afterObjects) {
+      afterMap.set(obj.id, obj);
+    }
+
+    for (const obj of beforeObjects) {
+      const next = afterMap.get(obj.id);
+      if (obj === next) {
+        continue;
+      }
+      if (!next) {
+        objectChanges.push({
+          id: obj.id,
+          before: cloneBoardObject(obj),
+          after: null,
+        });
+      } else if (!areObjectsEqualIgnoringTimestamp(obj, next)) {
+        objectChanges.push({
+          id: obj.id,
+          before: cloneBoardObject(obj),
+          after: cloneBoardObject(next),
+        });
+      }
+    }
+
+    for (const obj of afterObjects) {
+      if (!beforeMap.has(obj.id)) {
+        objectChanges.push({
+          id: obj.id,
+          before: null,
+          after: cloneBoardObject(obj),
+        });
+      }
     }
   }
 

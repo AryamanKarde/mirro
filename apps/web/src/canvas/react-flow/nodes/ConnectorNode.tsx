@@ -1,7 +1,7 @@
 import type { ConnectorArrowStyle } from "@mirro/canvas-engine";
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo } from "react";
-import { useBoardInteraction } from "../BoardInteractionContext.js";
+import { useBoardInteraction, useBoardNodeFlags } from "../BoardInteractionContext.js";
 import type { ConnectorNodeData } from "../mappers.js";
 
 function ArrowMarkerDef({
@@ -45,14 +45,11 @@ function ArrowMarkerDef({
 function ConnectorNodeComponent({ data }: NodeProps<Node<ConnectorNodeData, "connector">>) {
   const { object, pathLocal, width, height, isSourceAttached, isTargetAttached } = data;
   const {
-    selectedObjectIds,
-    activeDragObjectIds,
     isSelectMode,
     onObjectPointerDown,
     onObjectContextMenu,
   } = useBoardInteraction();
-  const isSelected = selectedObjectIds.has(object.id);
-  const isDragging = activeDragObjectIds.has(object.id);
+  const { isSelected, isDragging } = useBoardNodeFlags(object.id);
   const isLocked = Boolean(object.locked);
   const isFullyAnchored = isSourceAttached && isTargetAttached;
   const startMarkerId = `arrow-start-${object.id}`;

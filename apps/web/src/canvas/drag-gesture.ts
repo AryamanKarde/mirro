@@ -1,7 +1,6 @@
 import {
   buildObjectsByIdMap,
   getObjectRectOrUndefined,
-  hasConnectorAnchor,
   resolveConnectorEndpoints,
   routeConnector,
   toggleSelectionId,
@@ -31,13 +30,17 @@ export function applyTransientPreviews(
 
   const draggedSet = dragPreview?.hasMoved ? new Set(dragPreview.objectIds) : null;
   const affectedNonConnectorIds = new Set<string>();
+  const originalById =
+    draggedSet && draggedSet.size > 0 ? buildObjectsByIdMap(objects) : null;
 
+  let anyChanged = false;
   // Pass 1: apply box drag/resize and connector endpoint resize previews.
   const staged = objects.map((object) => {
     if (resizePreview?.kind === "box" && resizePreview.objectId === object.id) {
       if (object.type !== "connector") {
         affectedNonConnectorIds.add(object.id);
       }
+      anyChanged = true;
       return {
         ...object,
         x: resizePreview.currentRect.x,
@@ -52,6 +55,7 @@ export function applyTransientPreviews(
       resizePreview.objectId === object.id &&
       object.type === "connector"
     ) {
+      anyChanged = true;
       const nextConnector: ConnectorObject = {
         ...object,
         start: resizePreview.currentStart,
@@ -92,16 +96,14 @@ export function applyTransientPreviews(
 
     if (draggedSet?.has(object.id) && !object.locked && dragPreview) {
       if (object.type === "connector") {
-        const isAnchored: boolean = hasConnectorAnchor(object, objects);
-        if (isAnchored) {
-          const sourceExists = Boolean(
-            object.sourceId && objects.some((o) => o.id === object.sourceId && o.type !== "connector"),
-          );
-          const targetExists = Boolean(
-            object.targetId && objects.some((o) => o.id === object.targetId && o.type !== "connector"),
-          );
+        const sourceObj = object.sourceId ? originalById?.get(object.sourceId) : undefined;
+        const targetObj = object.targetId ? originalById?.get(object.targetId) : undefined;
+        const sourceExists = Boolean(sourceObj && sourceObj.type !== "connector");
+        const targetExists = Boolean(targetObj && targetObj.type !== "connector");
+        if (sourceExists || targetExists) {
           // Single-ended connectors move their free endpoint when directly dragged.
           if (sourceExists !== targetExists) {
+            anyChanged = true;
             const nextStart = sourceExists
               ? object.start
               : { x: object.start.x + dragPreview.delta.x, y: object.start.y + dragPreview.delta.y };
@@ -113,6 +115,7 @@ export function applyTransientPreviews(
           }
           return object;
         }
+        anyChanged = true;
         const nextStart = {
           x: object.start.x + dragPreview.delta.x,
           y: object.start.y + dragPreview.delta.y,
@@ -132,6 +135,7 @@ export function applyTransientPreviews(
         };
       }
 
+      anyChanged = true;
       affectedNonConnectorIds.add(object.id);
       return {
         ...object,
@@ -142,6 +146,10 @@ export function applyTransientPreviews(
 
     return object;
   });
+
+  if (!anyChanged) {
+    return objects;
+  }
 
   const hasEndpointPreview = resizePreview?.kind === "connector";
   if (affectedNonConnectorIds.size === 0 && !hasEndpointPreview) {

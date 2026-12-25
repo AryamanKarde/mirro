@@ -1,7 +1,8 @@
 import {
   buildObjectsByIdMap,
-  getFrameChildObjects,
+  getBoardObjectBounds,
   getObjectRectOrUndefined,
+  isPointInRect,
   resolveConnectorEndpoints,
   routeConnector,
 } from "@mirro/canvas-engine";
@@ -9,6 +10,7 @@ import type {
   BoardObject,
   ConnectorObject,
   FrameObject,
+  Rect,
   ShapeObject,
   StickyNoteObject,
   TextObject,
@@ -56,6 +58,7 @@ export interface FlowScene {
 }
 
 export const CONNECTOR_NODE_PADDING = 18;
+const EMPTY_EDGES: Edge[] = [];
 
 /**
  * Shifts an SVG path's numeric coordinates by (-offsetX, -offsetY) so a world-space
@@ -87,121 +90,292 @@ function offsetSvgPath(path: string, offsetX: number, offsetY: number): string {
 }
 
 /**
- * Pure mapper converting serializable @mirro/canvas-engine board objects into
- * React Flow nodes using each object's stored data and zIndex.
- *
- * All connectors (anchored, single-ended, and free-floating) render through a
- * single geometry-driven ConnectorNode pipeline so attachment points match true
- * shape boundaries (edges, circumferences, diamonds, rotated notes) and support
- * straight, orthogonal/elbow, and curved routing uniformly.
+ * Computes child counts for every frame in a single pass instead of scanning all
+ * board objects per frame (O(N + F * U) where U is the count of unparented objects).
  */
-export function mapBoardObjectsToFlow(objects: readonly BoardObject[]): FlowScene {
-  const objectsById = buildObjectsByIdMap(objects);
-  const nodes: MirroNode[] = [];
+export function computeFrameChildCounts(objects: readonly BoardObject[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  const frames: { id: string; bounds: Rect }[] = [];
 
   for (const object of objects) {
-    switch (object.type) {
-      case "frame":
-        nodes.push({
-          id: object.id,
-          type: "frame",
-          position: { x: object.x, y: object.y },
-          width: object.width,
-          height: object.height,
-          zIndex: object.zIndex,
-          draggable: false,
-          selectable: false,
-          connectable: false,
-          data: {
-            object,
-            childCount: getFrameChildObjects(object.id, objects).length,
-          },
-        });
-        break;
+    if (object.type === "frame") {
+      counts.set(object.id, 0);
+      frames.push({ id: object.id, bounds: getBoardObjectBounds(object) });
+    }
+  }
 
-      case "sticky_note":
-        nodes.push({
-          id: object.id,
-          type: "sticky_note",
-          position: { x: object.x, y: object.y },
-          width: object.width,
-          height: object.height,
-          zIndex: object.zIndex,
-          draggable: false,
-          selectable: false,
-          connectable: false,
-          data: { object },
-        });
-        break;
+  if (frames.length === 0) {
+    return counts;
+  }
 
-      case "shape":
-        nodes.push({
-          id: object.id,
-          type: "shape",
-          position: { x: object.x, y: object.y },
-          width: object.width,
-          height: object.height,
-          zIndex: object.zIndex,
-          draggable: false,
-          selectable: false,
-          connectable: false,
-          data: { object },
-        });
-        break;
-
-      case "text":
-        nodes.push({
-          id: object.id,
-          type: "text",
-          position: { x: object.x, y: object.y },
-          width: object.width,
-          height: object.height,
-          zIndex: object.zIndex,
-          draggable: false,
-          selectable: false,
-          connectable: false,
-          data: { object },
-        });
-        break;
-
-      case "connector": {
-        const resolved = resolveConnectorEndpoints(object, objectsById);
-        const routed = routeConnector(resolved, {
-          routeType: object.routeType ?? "straight",
-          sourceBounds: getObjectRectOrUndefined(resolved.sourceObject),
-          targetBounds: getObjectRectOrUndefined(resolved.targetObject),
-        });
-
-        const minX = routed.bounds.x - CONNECTOR_NODE_PADDING;
-        const minY = routed.bounds.y - CONNECTOR_NODE_PADDING;
-        const width = Math.max(1, routed.bounds.width + CONNECTOR_NODE_PADDING * 2);
-        const height = Math.max(1, routed.bounds.height + CONNECTOR_NODE_PADDING * 2);
-
-        nodes.push({
-          id: object.id,
-          type: "connector",
-          position: { x: minX, y: minY },
-          width,
-          height,
-          zIndex: object.zIndex,
-          draggable: false,
-          selectable: false,
-          connectable: false,
-          data: {
-            object,
-            pathLocal: offsetSvgPath(routed.path, minX, minY),
-            startLocal: { x: resolved.start.x - minX, y: resolved.start.y - minY },
-            endLocal: { x: resolved.end.x - minX, y: resolved.end.y - minY },
-            width,
-            height,
-            isSourceAttached: resolved.sourceResolved,
-            isTargetAttached: resolved.targetResolved,
-          },
-        });
-        break;
+  for (const object of objects) {
+    if (object.type === "frame") {
+      continue;
+    }
+    if (object.parentId !== undefined) {
+      const current = counts.get(object.parentId);
+      if (current !== undefined) {
+        counts.set(object.parentId, current + 1);
+      }
+      continue;
+    }
+    const bounds = getBoardObjectBounds(object);
+    const center = {
+      x: bounds.x + bounds.width / 2,
+      y: bounds.y + bounds.height / 2,
+    };
+    for (const frame of frames) {
+      if (isPointInRect(center, frame.bounds)) {
+        counts.set(frame.id, (counts.get(frame.id) ?? 0) + 1);
       }
     }
   }
 
-  return { nodes, edges: [] };
+  return counts;
+}
+
+interface CachedNodeEntry {
+  node: MirroNode;
+  object: BoardObject;
+  childCount?: number;
+  sourceObject?: BoardObject | null;
+  targetObject?: BoardObject | null;
+}
+
+function buildConnectorNode(
+  object: ConnectorObject,
+  objectsById: ReadonlyMap<string, BoardObject>,
+): Node<ConnectorNodeData, "connector"> {
+  const resolved = resolveConnectorEndpoints(object, objectsById);
+  const routed = routeConnector(resolved, {
+    routeType: object.routeType ?? "straight",
+    sourceBounds: getObjectRectOrUndefined(resolved.sourceObject),
+    targetBounds: getObjectRectOrUndefined(resolved.targetObject),
+  });
+
+  const minX = routed.bounds.x - CONNECTOR_NODE_PADDING;
+  const minY = routed.bounds.y - CONNECTOR_NODE_PADDING;
+  const width = Math.max(1, routed.bounds.width + CONNECTOR_NODE_PADDING * 2);
+  const height = Math.max(1, routed.bounds.height + CONNECTOR_NODE_PADDING * 2);
+
+  return {
+    id: object.id,
+    type: "connector",
+    position: { x: minX, y: minY },
+    width,
+    height,
+    zIndex: object.zIndex,
+    draggable: false,
+    selectable: false,
+    connectable: false,
+    data: {
+      object,
+      pathLocal: offsetSvgPath(routed.path, minX, minY),
+      startLocal: { x: resolved.start.x - minX, y: resolved.start.y - minY },
+      endLocal: { x: resolved.end.x - minX, y: resolved.end.y - minY },
+      width,
+      height,
+      isSourceAttached: resolved.sourceResolved,
+      isTargetAttached: resolved.targetResolved,
+    },
+  };
+}
+
+function buildNonConnectorNode(
+  object: BoardObject,
+  frameChildCounts: ReadonlyMap<string, number>,
+): MirroNode {
+  switch (object.type) {
+    case "frame":
+      return {
+        id: object.id,
+        type: "frame",
+        position: { x: object.x, y: object.y },
+        width: object.width,
+        height: object.height,
+        zIndex: object.zIndex,
+        draggable: false,
+        selectable: false,
+        connectable: false,
+        data: {
+          object,
+          childCount: frameChildCounts.get(object.id) ?? 0,
+        },
+      };
+
+    case "sticky_note":
+      return {
+        id: object.id,
+        type: "sticky_note",
+        position: { x: object.x, y: object.y },
+        width: object.width,
+        height: object.height,
+        zIndex: object.zIndex,
+        draggable: false,
+        selectable: false,
+        connectable: false,
+        data: { object },
+      };
+
+    case "shape":
+      return {
+        id: object.id,
+        type: "shape",
+        position: { x: object.x, y: object.y },
+        width: object.width,
+        height: object.height,
+        zIndex: object.zIndex,
+        draggable: false,
+        selectable: false,
+        connectable: false,
+        data: { object },
+      };
+
+    case "text":
+      return {
+        id: object.id,
+        type: "text",
+        position: { x: object.x, y: object.y },
+        width: object.width,
+        height: object.height,
+        zIndex: object.zIndex,
+        draggable: false,
+        selectable: false,
+        connectable: false,
+        data: { object },
+      };
+
+    case "connector":
+      throw new Error("buildNonConnectorNode called with connector");
+  }
+}
+
+export interface FlowSceneMapper {
+  map(objects: readonly BoardObject[]): FlowScene;
+  reset(): void;
+}
+
+/**
+ * Incremental React Flow scene mapper that preserves exact `MirroNode` object
+ * references for unchanged board objects across updates, drag frames, and resizes.
+ * Eliminates redundant connector routing, SVG path offsetting, and React Flow diffing.
+ */
+export function createFlowSceneMapper(): FlowSceneMapper {
+  let prevCache = new Map<string, CachedNodeEntry>();
+  let prevObjects: readonly BoardObject[] | null = null;
+  let prevScene: FlowScene | null = null;
+
+  return {
+    map(objects: readonly BoardObject[]): FlowScene {
+      if (objects === prevObjects && prevScene !== null) {
+        return prevScene;
+      }
+
+      const objectsById = buildObjectsByIdMap(objects);
+      const frameChildCounts = computeFrameChildCounts(objects);
+      const nextCache = new Map<string, CachedNodeEntry>();
+      const nodes: MirroNode[] = new Array<MirroNode>(objects.length);
+      let anyNodeChanged = prevScene === null || objects.length !== prevCache.size;
+
+      for (let i = 0; i < objects.length; i += 1) {
+        const object = objects[i]!;
+        const cached = prevCache.get(object.id);
+
+        if (object.type === "connector") {
+          const rawSource = object.sourceId ? objectsById.get(object.sourceId) : undefined;
+          const rawTarget = object.targetId ? objectsById.get(object.targetId) : undefined;
+          const sourceObject = rawSource && rawSource.type !== "connector" ? rawSource : null;
+          const targetObject = rawTarget && rawTarget.type !== "connector" ? rawTarget : null;
+
+          if (
+            cached &&
+            cached.object === object &&
+            cached.sourceObject === sourceObject &&
+            cached.targetObject === targetObject
+          ) {
+            nextCache.set(object.id, cached);
+            nodes[i] = cached.node;
+          } else {
+            const node = buildConnectorNode(object, objectsById);
+            nextCache.set(object.id, { node, object, sourceObject, targetObject });
+            nodes[i] = node;
+            anyNodeChanged = true;
+          }
+          continue;
+        }
+
+        if (object.type === "frame") {
+          const childCount = frameChildCounts.get(object.id) ?? 0;
+          if (cached && cached.object === object && cached.childCount === childCount) {
+            nextCache.set(object.id, cached);
+            nodes[i] = cached.node;
+          } else {
+            const node = buildNonConnectorNode(object, frameChildCounts);
+            nextCache.set(object.id, { node, object, childCount });
+            nodes[i] = node;
+            anyNodeChanged = true;
+          }
+          continue;
+        }
+
+        if (cached && cached.object === object) {
+          nextCache.set(object.id, cached);
+          nodes[i] = cached.node;
+        } else {
+          const node = buildNonConnectorNode(object, frameChildCounts);
+          nextCache.set(object.id, { node, object });
+          nodes[i] = node;
+          anyNodeChanged = true;
+        }
+      }
+
+      if (!anyNodeChanged && prevScene !== null) {
+        let sameOrder = prevScene.nodes.length === nodes.length;
+        if (sameOrder) {
+          for (let i = 0; i < nodes.length; i += 1) {
+            if (nodes[i] !== prevScene.nodes[i]) {
+              sameOrder = false;
+              break;
+            }
+          }
+        }
+        if (sameOrder) {
+          prevObjects = objects;
+          prevCache = nextCache;
+          return prevScene;
+        }
+      }
+
+      prevObjects = objects;
+      prevCache = nextCache;
+      prevScene = { nodes, edges: EMPTY_EDGES };
+      return prevScene;
+    },
+
+    reset() {
+      prevCache = new Map<string, CachedNodeEntry>();
+      prevObjects = null;
+      prevScene = null;
+    },
+  };
+}
+
+/**
+ * Pure mapper converting serializable @mirro/canvas-engine board objects into
+ * React Flow nodes using each object's stored data and zIndex.
+ */
+export function mapBoardObjectsToFlow(objects: readonly BoardObject[]): FlowScene {
+  const objectsById = buildObjectsByIdMap(objects);
+  const frameChildCounts = computeFrameChildCounts(objects);
+  const nodes: MirroNode[] = new Array<MirroNode>(objects.length);
+
+  for (let i = 0; i < objects.length; i += 1) {
+    const object = objects[i]!;
+    nodes[i] =
+      object.type === "connector"
+        ? buildConnectorNode(object, objectsById)
+        : buildNonConnectorNode(object, frameChildCounts);
+  }
+
+  return { nodes, edges: EMPTY_EDGES };
 }

@@ -1,9 +1,8 @@
 import type { TextAlign } from "@mirro/canvas-engine";
-import { Handle, Position } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
-import { useBoardInteraction } from "../BoardInteractionContext.js";
+import { useBoardInteraction, useBoardNodeFlags } from "../BoardInteractionContext.js";
 import type { ShapeNodeData } from "../mappers.js";
 
 function getTextDecoration(underline?: boolean, strikethrough?: boolean): string | undefined {
@@ -80,9 +79,6 @@ function ShapeLabelEditor({
 function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
   const { object } = data;
   const {
-    selectedObjectIds,
-    activeDragObjectIds,
-    editingObjectId,
     isSelectMode,
     onObjectPointerDown,
     onObjectContextMenu,
@@ -90,9 +86,7 @@ function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
     onCommitObject,
     onFinishEdit,
   } = useBoardInteraction();
-  const isSelected = selectedObjectIds.has(object.id);
-  const isDragging = activeDragObjectIds.has(object.id);
-  const isEditing = editingObjectId === object.id;
+  const { isSelected, isDragging, isEditing } = useBoardNodeFlags(object.id);
   const isLocked = Boolean(object.locked);
   const { width, height, shapeKind, fillColor, strokeColor, strokeWidth, text, textColor } = object;
   const inset = Math.max(1, strokeWidth / 2 + 1);
@@ -202,21 +196,6 @@ function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
           </span>
         )
       )}
-
-      <Handle
-        type="target"
-        position={Position.Left}
-        id="left"
-        className="board-hidden-handle"
-        isConnectable={false}
-      />
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="right"
-        className="board-hidden-handle"
-        isConnectable={false}
-      />
     </div>
   );
 }
