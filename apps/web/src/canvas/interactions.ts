@@ -17,6 +17,8 @@ export type ShortcutAction =
   | "paste_clipboard"
   | "duplicate_selected"
   | "select_all"
+  | "undo"
+  | "redo"
   | "bring_forward"
   | "send_backward"
   | "bring_to_front"
@@ -92,6 +94,10 @@ export function resolveShortcutAction(event: ShortcutKeyEvent): ShortcutAction |
         return !event.shiftKey ? "duplicate_selected" : null;
       case "a":
         return !event.shiftKey ? "select_all" : null;
+      case "z":
+        return event.shiftKey ? "redo" : "undo";
+      case "y":
+        return !event.shiftKey ? "redo" : null;
       case "=":
       case "+":
         return "zoom_in";

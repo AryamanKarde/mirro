@@ -30,6 +30,8 @@ export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
   {
     title: "Editing",
     items: [
+      { label: "Undo", keys: ["Ctrl", "Z"] },
+      { label: "Redo", keys: ["Ctrl", "Shift", "Z"] },
       { label: "Edit text / label", keys: ["Dbl-click"] },
       { label: "Save inline edit", keys: ["Ctrl", "Enter"] },
       { label: "Copy", keys: ["Ctrl", "C"] },

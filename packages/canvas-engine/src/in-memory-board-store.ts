@@ -123,22 +123,16 @@ export class InMemoryBoardStore implements BoardStore {
       type: current.type,
     } as BoardObject;
 
-    if ("parentId" in patch && patch.parentId === undefined) {
-      delete updated.parentId;
-    }
-    if ("locked" in patch && patch.locked === undefined) {
-      delete updated.locked;
+    const updatedRecord = updated as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(patch)) {
+      if (key !== "id" && key !== "type" && value === undefined) {
+        delete updatedRecord[key];
+      }
     }
 
     if (updated.type === "connector") {
       updated.start = { ...updated.start };
       updated.end = { ...updated.end };
-      if ("sourceId" in patch && patch.sourceId === undefined) {
-        delete updated.sourceId;
-      }
-      if ("targetId" in patch && patch.targetId === undefined) {
-        delete updated.targetId;
-      }
       const bounds = computeConnectorBounds(updated.start, updated.end);
       updated.x = bounds.x;
       updated.y = bounds.y;

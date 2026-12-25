@@ -10,3 +10,5 @@ export * from "./snapping.js";
 export * from "./serialization.js";
 export * from "./board-store.js";
 export * from "./in-memory-board-store.js";
+export * from "./board-history.js";
+export * from "./board-repository.js";

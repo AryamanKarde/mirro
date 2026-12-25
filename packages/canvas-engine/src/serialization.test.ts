@@ -14,6 +14,7 @@ import {
   deserializeBoardSnapshot,
   parseBoardObject,
   safeDeserializeBoardObjects,
+  safeDeserializeBoardSnapshot,
   serializeBoardObjects,
   serializeBoardSnapshot,
 } from "./serialization.js";
@@ -90,6 +91,95 @@ describe("serialization", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("pretty-prints and safely validates versioned board snapshots", () => {
+    const store = createInMemoryBoardStore({
+      meta: {
+        id: "board-safe",
+        title: "Safe Board",
+        createdAt: "2026-12-24T10:00:00.000Z",
+        updatedAt: "2026-12-24T12:00:00.000Z",
+      },
+      initialObjects: createSampleObjects(),
+    });
+
+    const prettyJson = serializeBoardSnapshot(store.getSnapshot(), true);
+    expect(prettyJson).toContain("\n  \"version\": 1");
+
+    const okResult = safeDeserializeBoardSnapshot(prettyJson);
+    expect(okResult.ok).toBe(true);
+    if (okResult.ok) {
+      expect(okResult.migrated).toBe(false);
+      expect(okResult.snapshot.version).toBe(SERIALIZED_BOARD_VERSION);
+      expect(okResult.snapshot.objects).toEqual(store.getObjects());
+    }
+
+    const malformed = safeDeserializeBoardSnapshot("{bad-json");
+    expect(malformed).toMatchObject({ ok: false, code: "INVALID_JSON" });
+
+    const nonObject = safeDeserializeBoardSnapshot("[]");
+    expect(nonObject).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });
+
+    const missingVersion = safeDeserializeBoardSnapshot(JSON.stringify({ meta: {}, objects: [] }));
+    expect(missingVersion).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });
+
+    const futureVersion = safeDeserializeBoardSnapshot(
+      JSON.stringify({ version: 99, meta: store.getBoardMeta(), objects: [] }),
+    );
+    expect(futureVersion).toMatchObject({ ok: false, code: "UNSUPPORTED_VERSION" });
+
+    const outdatedVersion = safeDeserializeBoardSnapshot(
+      JSON.stringify({ version: 0, meta: store.getBoardMeta(), objects: [] }),
+    );
+    expect(outdatedVersion).toMatchObject({ ok: false, code: "UNSUPPORTED_VERSION" });
+
+    const note = createStickyNote({ id: "dup-snap", x: 0, y: 0 });
+    const duplicateSnap = safeDeserializeBoardSnapshot(
+      JSON.stringify({ version: 1, meta: store.getBoardMeta(), objects: [note, note] }),
+    );
+    expect(duplicateSnap).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });
+    if (!duplicateSnap.ok) {
+      expect(duplicateSnap.error).toMatch(/duplicate/i);
+    }
+
+    const badDimensions = safeDeserializeBoardSnapshot(
+      JSON.stringify({
+        version: 1,
+        meta: store.getBoardMeta(),
+        objects: [{ ...note, width: -5 }],
+      }),
+    );
+    expect(badDimensions).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });
+  });
+
+  it("supports sequential migrations for outdated schema versions", () => {
+    const store = createInMemoryBoardStore({
+      meta: {
+        id: "board-v0",
+        title: "Legacy",
+        createdAt: "2026-12-24T10:00:00.000Z",
+        updatedAt: "2026-12-24T12:00:00.000Z",
+      },
+      initialObjects: [],
+    });
+
+    const migrated = safeDeserializeBoardSnapshot(
+      JSON.stringify({ version: 0, boardMeta: store.getBoardMeta(), items: [] }),
+      {
+        0: (raw) => ({
+          version: 1,
+          meta: raw["boardMeta"],
+          objects: raw["items"],
+        }),
+      },
+    );
+    expect(migrated.ok).toBe(true);
+    if (migrated.ok) {
+      expect(migrated.migrated).toBe(true);
+      expect(migrated.snapshot.meta.title).toBe("Legacy");
+      expect(migrated.snapshot.objects).toEqual([]);
     }
   });
 });
