@@ -6,14 +6,20 @@ import {
   MAX_ZOOM,
   MIN_CONNECTOR_LENGTH,
   MIN_ZOOM,
+  collectSnapCandidates,
   computeGridMetrics,
   computeResizedConnectorEndpoints,
   computeResizedRect,
+  computeSnapForMove,
+  computeSnapForResize,
   createBoardObjectForTool,
   fitBoundsInViewport,
   getBoardObjectBounds,
   getMinObjectSize,
   getObjectsInRect,
+  getRectBounds,
+  getSnapThresholdWorld,
+  getVisibleWorldBounds,
   normalizeDragRect,
   offsetPointByOrigin,
   resetViewport as resetEngineViewport,
@@ -31,6 +37,7 @@ import type {
   Point,
   ResizeHandle,
   Size,
+  SnapGuide,
   Viewport,
 } from "@mirro/canvas-engine";
 import {
@@ -51,7 +58,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { BoardCanvasProps, ToolMode } from "../canvas-adapter.js";
 import {
   applyTransientPreviews,
@@ -91,9 +98,11 @@ function ReactFlowBoardInner({
   store,
   toolMode,
   gridMode,
+  snapEnabled = true,
   isSpacePressed = false,
   selectedObjectIds = EMPTY_SELECTION,
   editingObjectId = null,
+  transientStore,
   viewportRef,
   onZoomChange,
   onCursorWorldChange,
@@ -104,12 +113,14 @@ function ReactFlowBoardInner({
   onMoveObjects,
   onResizeObject,
   onResizeConnector,
+  onRequestContextMenu,
 }: BoardCanvasProps) {
   const reactFlow = useReactFlow();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const currentViewportRef = useRef<Viewport>({ ...DEFAULT_VIEWPORT });
   const containerSizeRef = useRef<Size>({ width: 0, height: 0 });
   const hasInitializedRef = useRef(false);
+  const rfInitializedRef = useRef(false);
   const cursorRafRef = useRef<number | null>(null);
   const pendingCursorRef = useRef<Point | null>(null);
   const zoomRafRef = useRef<number | null>(null);
@@ -121,16 +132,22 @@ function ReactFlowBoardInner({
   const [dragPreview, setDragPreview] = useState<DragPreviewState | null>(null);
   const [resizePreview, setResizePreview] = useState<ResizePreviewState | null>(null);
   const [marqueePreview, setMarqueePreview] = useState<MarqueePreviewState | null>(null);
+  const [snapGuides, setSnapGuides] = useState<readonly SnapGuide[]>([]);
 
   // Refs mirror active gesture state so window pointer listeners never read stale closures.
   const dragPreviewRef = useRef<DragPreviewState | null>(null);
   const resizePreviewRef = useRef<ResizePreviewState | null>(null);
   const marqueePreviewRef = useRef<MarqueePreviewState | null>(null);
   const selectedIdsRef = useRef<readonly string[]>(selectedObjectIds);
+  const snapEnabledRef = useRef(snapEnabled);
 
   useEffect(() => {
     selectedIdsRef.current = selectedObjectIds;
   }, [selectedObjectIds]);
+
+  useEffect(() => {
+    snapEnabledRef.current = snapEnabled;
+  }, [snapEnabled]);
 
   const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
   const getSnapshot = useCallback(() => store.getSnapshot(), [store]);
@@ -144,7 +161,9 @@ function ReactFlowBoardInner({
     setResizePreview(null);
     setMarqueePreview(null);
     setDragCreation(null);
-  }, []);
+    setSnapGuides([]);
+    transientStore?.setIsInteracting(false);
+  }, [transientStore]);
 
   // Reset transient gestures if the window loses focus (e.g., Alt+Tab mid-drag).
   useEffect(() => {
@@ -205,6 +224,7 @@ function ReactFlowBoardInner({
       }
       zoomRafRef.current = window.requestAnimationFrame(() => {
         zoomRafRef.current = null;
+        transientStore?.setViewport(currentViewportRef.current);
         onZoomChange?.(pendingZoomRef.current);
         setOverlayViewport((prev) =>
           Math.abs(prev.zoom - currentViewportRef.current.zoom) > 0.0005 ||
@@ -215,7 +235,7 @@ function ReactFlowBoardInner({
         );
       });
     },
-    [onZoomChange],
+    [onZoomChange, transientStore],
   );
 
   const applyViewport = useCallback(
@@ -223,11 +243,12 @@ function ReactFlowBoardInner({
       const duration = animate ? getAnimationDuration() : 0;
       currentViewportRef.current = next;
       pendingZoomRef.current = next.zoom;
+      transientStore?.setViewport(next);
       onZoomChange?.(next.zoom);
       setOverlayViewport(next);
       void reactFlow.setViewport(next, { duration });
     },
-    [onZoomChange, reactFlow],
+    [onZoomChange, reactFlow, transientStore],
   );
 
   const getAnchorCenter = useCallback((): Point => {
@@ -277,6 +298,24 @@ function ReactFlowBoardInner({
       },
       fitToContent: () => fitToContent(true),
       resetViewport: () => resetView(true),
+      panToWorld: (point: Point, animate = false) => {
+        const size = containerSizeRef.current;
+        const zoom = currentViewportRef.current.zoom;
+        const next: Viewport = {
+          x: size.width / 2 - point.x * zoom,
+          y: size.height / 2 - point.y * zoom,
+          zoom,
+        };
+        applyViewport(next, animate);
+      },
+      getViewportCenterWorld: () => {
+        const visible = getVisibleWorldBounds(currentViewportRef.current, containerSizeRef.current);
+        return {
+          x: visible.x + visible.width / 2,
+          y: visible.y + visible.height / 2,
+        };
+      },
+      getViewport: () => ({ ...currentViewportRef.current }),
       cancelInteraction: () => clearTransientInteractions(),
     }),
     [applyViewport, clearTransientInteractions, fitToContent, getAnchorCenter, resetView],
@@ -290,7 +329,8 @@ function ReactFlowBoardInner({
 
     const updateSize = (width: number, height: number) => {
       containerSizeRef.current = { width, height };
-      if (!hasInitializedRef.current && width > 0 && height > 0) {
+      transientStore?.setContainerSize({ width, height });
+      if (rfInitializedRef.current && !hasInitializedRef.current && width > 0 && height > 0) {
         hasInitializedRef.current = true;
         fitToContent(false);
       }
@@ -311,7 +351,7 @@ function ReactFlowBoardInner({
     return () => {
       observer.disconnect();
     };
-  }, [fitToContent]);
+  }, [fitToContent, transientStore]);
 
   useEffect(() => {
     return () => {
@@ -330,6 +370,8 @@ function ReactFlowBoardInner({
       if (activeResize && activeResize.pointerId === pointerId) {
         resizePreviewRef.current = null;
         setResizePreview(null);
+        setSnapGuides([]);
+        transientStore?.setIsInteracting(false);
 
         if (activeResize.kind === "box") {
           const changed =
@@ -361,6 +403,8 @@ function ReactFlowBoardInner({
       if (activeDrag && activeDrag.pointerId === pointerId) {
         dragPreviewRef.current = null;
         setDragPreview(null);
+        setSnapGuides([]);
+        transientStore?.setIsInteracting(false);
 
         const outcome = resolveDragPointerUp(activeDrag, selectedIdsRef.current);
         switch (outcome.kind) {
@@ -381,6 +425,7 @@ function ReactFlowBoardInner({
       if (activeMarquee && activeMarquee.pointerId === pointerId) {
         marqueePreviewRef.current = null;
         setMarqueePreview(null);
+        transientStore?.setIsInteracting(false);
 
         if (!activeMarquee.hasMoved && activeMarquee.mode === "replace") {
           onSelectedObjectIdsChange?.([]);
@@ -394,6 +439,7 @@ function ReactFlowBoardInner({
       onResizeConnector,
       onResizeObject,
       onSelectedObjectIdsChange,
+      transientStore,
     ],
   );
 
@@ -426,16 +472,34 @@ function ReactFlowBoardInner({
           y: worldPoint.y - activeResize.startWorld.y,
         };
         if (activeResize.kind === "box") {
-          const currentRect = computeResizedRect(
+          let currentRect = computeResizedRect(
             activeResize.initialRect,
             activeResize.handle,
             delta,
             activeResize.minSize,
           );
+          if (snapEnabledRef.current && !event.altKey) {
+            const excluded = new Set([activeResize.objectId]);
+            const candidates = collectSnapCandidates(store.getObjects(), excluded);
+            const threshold = getSnapThresholdWorld(currentViewportRef.current.zoom);
+            const snapped = computeSnapForResize(
+              currentRect,
+              activeResize.handle,
+              candidates,
+              threshold,
+              activeResize.minSize,
+            );
+            currentRect = snapped.rect;
+            setSnapGuides(snapped.guides);
+          } else {
+            setSnapGuides([]);
+          }
           const updated: ResizePreviewState = { ...activeResize, currentRect };
           resizePreviewRef.current = updated;
           setResizePreview(updated);
+          transientStore?.setIsInteracting(true);
         } else {
+          setSnapGuides([]);
           const endpoints = computeResizedConnectorEndpoints(
             activeResize.initialStart,
             activeResize.initialEnd,
@@ -450,6 +514,7 @@ function ReactFlowBoardInner({
           };
           resizePreviewRef.current = updated;
           setResizePreview(updated);
+          transientStore?.setIsInteracting(true);
         }
         return;
       }
@@ -463,8 +528,45 @@ function ReactFlowBoardInner({
           DRAG_THRESHOLD_PX,
         );
         if (updated) {
-          dragPreviewRef.current = updated;
-          setDragPreview(updated);
+          let nextDrag = updated;
+          if (snapEnabledRef.current && !event.altKey && updated.objectIds.length > 0) {
+            const allObjects = store.getObjects();
+            const movingSet = new Set(updated.objectIds);
+            const movingRects = allObjects
+              .filter((obj) => movingSet.has(obj.id) && obj.type !== "connector" && !obj.locked)
+              .map((obj) => {
+                const base = getBoardObjectBounds(obj);
+                return {
+                  x: base.x + updated.delta.x,
+                  y: base.y + updated.delta.y,
+                  width: base.width,
+                  height: base.height,
+                };
+              });
+            const groupBounds = getRectBounds(movingRects);
+            if (groupBounds) {
+              const candidates = collectSnapCandidates(allObjects, movingSet);
+              const threshold = getSnapThresholdWorld(currentViewportRef.current.zoom);
+              const snapped = computeSnapForMove(groupBounds, candidates, threshold);
+              if (snapped.guides.length > 0) {
+                nextDrag = {
+                  ...updated,
+                  delta: {
+                    x: updated.delta.x + snapped.deltaAdjustment.x,
+                    y: updated.delta.y + snapped.deltaAdjustment.y,
+                  },
+                };
+              }
+              setSnapGuides(snapped.guides);
+            } else {
+              setSnapGuides([]);
+            }
+          } else {
+            setSnapGuides([]);
+          }
+          dragPreviewRef.current = nextDrag;
+          setDragPreview(nextDrag);
+          transientStore?.setIsInteracting(true);
         }
         return;
       }
@@ -485,6 +587,7 @@ function ReactFlowBoardInner({
         setMarqueePreview(updated);
 
         if (hasMoved) {
+          transientStore?.setIsInteracting(true);
           const rect = normalizeDragRect(updated.startWorld, updated.currentWorld);
           const hitIds = getObjectsInRect(rect, store.getObjects()).map((obj) => obj.id);
           const nextIds = resolveMarqueeSelection(
@@ -526,6 +629,7 @@ function ReactFlowBoardInner({
     onSelectedObjectIdsChange,
     store,
     toLocalPoint,
+    transientStore,
   ]);
 
   const isHandPanActive = toolMode === "hand" || isSpacePressed;
@@ -727,7 +831,7 @@ function ReactFlowBoardInner({
 
   const handleCursorPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!onCursorWorldChange) {
+      if (!onCursorWorldChange && !transientStore) {
         return;
       }
       const localPoint = toLocalPoint(event.clientX, event.clientY);
@@ -738,16 +842,59 @@ function ReactFlowBoardInner({
       if (cursorRafRef.current === null) {
         cursorRafRef.current = window.requestAnimationFrame(() => {
           cursorRafRef.current = null;
-          onCursorWorldChange(pendingCursorRef.current);
+          transientStore?.setCursorWorld(pendingCursorRef.current);
+          onCursorWorldChange?.(pendingCursorRef.current);
         });
       }
     },
-    [onCursorWorldChange, toLocalPoint],
+    [onCursorWorldChange, toLocalPoint, transientStore],
   );
 
   const handlePointerLeave = useCallback(() => {
+    transientStore?.setCursorWorld(null);
     onCursorWorldChange?.(null);
-  }, [onCursorWorldChange]);
+  }, [onCursorWorldChange, transientStore]);
+
+  const handleObjectContextMenu = useCallback(
+    (id: string, event: ReactMouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!onRequestContextMenu) {
+        return;
+      }
+      const localPoint = toLocalPoint(event.clientX, event.clientY);
+      if (!localPoint) {
+        return;
+      }
+      const worldPoint = screenToWorld(localPoint, currentViewportRef.current);
+      onRequestContextMenu({
+        screenPoint: { x: event.clientX, y: event.clientY },
+        worldPoint,
+        targetObjectId: id,
+      });
+    },
+    [onRequestContextMenu, toLocalPoint],
+  );
+
+  const handleContainerContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      if (!onRequestContextMenu) {
+        return;
+      }
+      const localPoint = toLocalPoint(event.clientX, event.clientY);
+      if (!localPoint) {
+        return;
+      }
+      const worldPoint = screenToWorld(localPoint, currentViewportRef.current);
+      onRequestContextMenu({
+        screenPoint: { x: event.clientX, y: event.clientY },
+        worldPoint,
+        targetObjectId: null,
+      });
+    },
+    [onRequestContextMenu, toLocalPoint],
+  );
 
   const interactionValue = useMemo(
     () => ({
@@ -756,6 +903,7 @@ function ReactFlowBoardInner({
       editingObjectId,
       isSelectMode,
       onObjectPointerDown: handleObjectPointerDown,
+      onObjectContextMenu: handleObjectContextMenu,
       onStartEdit: handleStartEdit,
       onCommitObject: handleCommitObject,
       onFinishEdit: handleFinishEdit,
@@ -765,6 +913,7 @@ function ReactFlowBoardInner({
       editingObjectId,
       handleCommitObject,
       handleFinishEdit,
+      handleObjectContextMenu,
       handleObjectPointerDown,
       handleStartEdit,
       isSelectMode,
@@ -888,6 +1037,7 @@ function ReactFlowBoardInner({
         onPointerDownCapture={handleContainerPointerDownCapture}
         onPointerMove={handleCursorPointerMove}
         onPointerLeave={handlePointerLeave}
+        onContextMenu={handleContainerContextMenu}
       >
         <ReactFlow
           nodes={flowScene.nodes}
@@ -895,6 +1045,16 @@ function ReactFlowBoardInner({
           nodeTypes={MIRRO_NODE_TYPES}
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
+          onInit={() => {
+            rfInitializedRef.current = true;
+            const size = containerSizeRef.current;
+            if (!hasInitializedRef.current && size.width > 0 && size.height > 0) {
+              hasInitializedRef.current = true;
+              window.requestAnimationFrame(() => {
+                fitToContent(false);
+              });
+            }
+          }}
           panOnScroll={!isObjectInteractionActive && editingObjectId === null}
           zoomOnScroll={false}
           zoomOnPinch
@@ -923,6 +1083,18 @@ function ReactFlowBoardInner({
             } else {
               onSelectedObjectIdsChange?.([edge.id]);
             }
+          }}
+          onEdgeContextMenu={(event, edge) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!onRequestContextMenu) return;
+            const localPoint = toLocalPoint(event.clientX, event.clientY);
+            if (!localPoint) return;
+            onRequestContextMenu({
+              screenPoint: { x: event.clientX, y: event.clientY },
+              worldPoint: screenToWorld(localPoint, currentViewportRef.current),
+              targetObjectId: edge.id,
+            });
           }}
           onMoveStart={() => setIsPanning(true)}
           onMove={(_event, nextViewport) => flushViewport(nextViewport)}
@@ -969,6 +1141,7 @@ function ReactFlowBoardInner({
           dragPreview={dragPreview}
           resizePreview={resizePreview}
           marqueePreview={marqueePreview}
+          snapGuides={snapGuides}
           onStartBoxResize={handleStartBoxResize}
           onStartConnectorResize={handleStartConnectorResize}
         />

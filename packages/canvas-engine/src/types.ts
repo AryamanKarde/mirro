@@ -17,6 +17,8 @@ export type {
   ConnectorArrowStyle,
   ConnectorLineStyle,
   ConnectorObject,
+  FontStyle,
+  FontWeight,
   FrameObject,
   SerializedBoard,
   ShapeKind,

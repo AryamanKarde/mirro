@@ -75,12 +75,17 @@ describe("canvas interactions", () => {
     expect(getNudgeDelta("nudge_right_large")).toEqual({ x: 10, y: 0 });
     expect(getNudgeDelta("tool_select")).toBeNull();
 
-    // Viewport
+    // Viewport & arrange & help
     expect(resolveShortcutAction(makeKey("+", { ctrlKey: true, shiftKey: true }))).toBe("zoom_in");
     expect(resolveShortcutAction(makeKey("-", { metaKey: true }))).toBe("zoom_out");
     expect(resolveShortcutAction(makeKey("0", { ctrlKey: true }))).toBe("reset_viewport");
     expect(resolveShortcutAction(makeKey("!", { shiftKey: true }))).toBe("fit_to_content");
     expect(resolveShortcutAction(makeKey("1", { ctrlKey: true }))).toBe("fit_to_content");
+    expect(resolveShortcutAction(makeKey("]"))).toBe("bring_forward");
+    expect(resolveShortcutAction(makeKey("["))).toBe("send_backward");
+    expect(resolveShortcutAction(makeKey("]", { ctrlKey: true }))).toBe("bring_to_front");
+    expect(resolveShortcutAction(makeKey("[", { metaKey: true }))).toBe("send_to_back");
+    expect(resolveShortcutAction(makeKey("?", { shiftKey: true }))).toBe("toggle_shortcuts_help");
   });
 
   it("ignores shortcuts while typing in editable elements, editing text, or holding Alt", () => {

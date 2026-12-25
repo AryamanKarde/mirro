@@ -130,6 +130,36 @@ describe("@mirro/shared", () => {
       locked: false,
     });
     expect(BoardObjectSchema.safeParse({ ...samples[0], locked: "yes" }).success).toBe(false);
+
+    // Optional typography formatting fields remain backward-compatible
+    expect(
+      BoardObjectSchema.parse({
+        ...samples[3],
+        fontWeight: "bold",
+        fontStyle: "italic",
+        underline: true,
+        strikethrough: true,
+      }),
+    ).toMatchObject({
+      fontWeight: "bold",
+      fontStyle: "italic",
+      underline: true,
+      strikethrough: true,
+    });
+    expect(
+      BoardObjectSchema.parse({
+        ...samples[0],
+        fontSize: 16,
+        fontWeight: "normal",
+        fontStyle: "italic",
+        align: "center",
+      }),
+    ).toMatchObject({
+      fontSize: 16,
+      fontWeight: "normal",
+      fontStyle: "italic",
+      align: "center",
+    });
   });
 
   it("rejects invalid board objects", () => {

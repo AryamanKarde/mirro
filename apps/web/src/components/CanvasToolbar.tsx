@@ -1,76 +1,81 @@
-import type { GridMode, Point } from "@mirro/canvas-engine";
+import { memo, useCallback, useSyncExternalStore } from "react";
 import type { ToolMode } from "../canvas/canvas-adapter.js";
+import type { BoardTransientStore } from "../canvas/transient-store.js";
 import {
   ConnectorIcon,
   CursorIcon,
   EllipseIcon,
-  FitContentIcon,
   FrameIcon,
-  GridDotsIcon,
-  GridLinesIcon,
-  GridOffIcon,
   HandIcon,
   RectangleIcon,
-  ResetViewIcon,
   StickyNoteIcon,
   TextIcon,
-  ZoomInIcon,
-  ZoomOutIcon,
 } from "./Icons.js";
 import { TooltipButton } from "./TooltipButton.js";
 
 export interface CanvasToolbarProps {
-  boardTitle: string;
   toolMode: ToolMode;
-  gridMode: GridMode;
-  zoom: number;
-  cursorWorld: Point | null;
+  isSpacePressed?: boolean;
+  transientStore: BoardTransientStore;
   onToolModeChange: (mode: ToolMode) => void;
-  onCycleGridMode: () => void;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
-  onZoomReset: () => void;
-  onFitToContent: () => void;
 }
 
-const GRID_LABELS: Record<GridMode, string> = {
-  dots: "Dot grid (switch to lines)",
-  lines: "Line grid (hide grid)",
-  none: "Grid hidden (show dots)",
+const TOOL_HINTS: Partial<Record<ToolMode, string>> = {
+  hand: "Hand / Pan · Drag to explore canvas",
+  sticky_note: "Sticky note · Click or drag to place",
+  rectangle: "Rectangle · Click or drag to draw",
+  ellipse: "Ellipse · Click or drag to draw",
+  text: "Text · Click or drag to add text",
+  connector: "Connector · Drag from start to end",
+  frame: "Frame · Click or drag to frame content",
 };
 
-export function CanvasToolbar({
-  boardTitle,
-  toolMode,
-  gridMode,
-  zoom,
-  cursorWorld,
-  onToolModeChange,
-  onCycleGridMode,
-  onZoomIn,
-  onZoomOut,
-  onZoomReset,
-  onFitToContent,
-}: CanvasToolbarProps) {
-  const zoomPercent = `${Math.round(zoom * 100)}%`;
+const CursorCoordinates = memo(function CursorCoordinates({
+  transientStore,
+}: {
+  transientStore: BoardTransientStore;
+}) {
+  const subscribe = useCallback(
+    (listener: () => void) => transientStore.subscribeCursor(listener),
+    [transientStore],
+  );
+  const getSnapshot = useCallback(() => transientStore.getCursorWorld(), [transientStore]);
+  const cursorWorld = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   return (
-    <div className="hud-layer" role="region" aria-label="Whiteboard controls">
-      <header className="hud-panel hud-top-left">
-        <span className="brand-mark" aria-hidden="true">
-          M
-        </span>
-        <span className="board-title">{boardTitle}</span>
-        <span className="local-badge">Local</span>
-      </header>
+    <div className="hud-panel hud-bottom-left" aria-label="Cursor world coordinates">
+      <span className="coord-label">X</span>
+      <span className="coord-value">{cursorWorld ? Math.round(cursorWorld.x) : 0}</span>
+      <span className="coord-divider" aria-hidden="true" />
+      <span className="coord-label">Y</span>
+      <span className="coord-value">{cursorWorld ? Math.round(cursorWorld.y) : 0}</span>
+    </div>
+  );
+});
 
+/**
+ * Left vertical tool rail with crisp active-tool indicators, an active tool
+ * status hint pill, and an isolated cursor-coordinate readout that updates
+ * independently of the root App tree.
+ */
+function CanvasToolbarComponent({
+  toolMode,
+  isSpacePressed = false,
+  transientStore,
+  onToolModeChange,
+}: CanvasToolbarProps) {
+  const effectiveTool = isSpacePressed ? "hand" : toolMode;
+  const activeHint = isSpacePressed ? "Panning · Release Space to return" : TOOL_HINTS[toolMode];
+
+  return (
+    <>
       <nav className="hud-panel hud-tool-rail" aria-label="Whiteboard tools">
         <TooltipButton
           label="Select"
           shortcut={["V"]}
           placement="right"
-          className={toolMode === "select" ? "is-active" : ""}
-          aria-pressed={toolMode === "select"}
+          className={effectiveTool === "select" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "select"}
           onClick={() => onToolModeChange("select")}
         >
           <CursorIcon />
@@ -79,8 +84,8 @@ export function CanvasToolbar({
           label="Hand / Pan"
           shortcut={["H"]}
           placement="right"
-          className={toolMode === "hand" ? "is-active" : ""}
-          aria-pressed={toolMode === "hand"}
+          className={effectiveTool === "hand" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "hand"}
           onClick={() => onToolModeChange("hand")}
         >
           <HandIcon />
@@ -92,8 +97,8 @@ export function CanvasToolbar({
           label="Sticky note"
           shortcut={["N"]}
           placement="right"
-          className={toolMode === "sticky_note" ? "is-active" : ""}
-          aria-pressed={toolMode === "sticky_note"}
+          className={effectiveTool === "sticky_note" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "sticky_note"}
           onClick={() => onToolModeChange("sticky_note")}
         >
           <StickyNoteIcon />
@@ -102,8 +107,8 @@ export function CanvasToolbar({
           label="Rectangle"
           shortcut={["R"]}
           placement="right"
-          className={toolMode === "rectangle" ? "is-active" : ""}
-          aria-pressed={toolMode === "rectangle"}
+          className={effectiveTool === "rectangle" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "rectangle"}
           onClick={() => onToolModeChange("rectangle")}
         >
           <RectangleIcon />
@@ -112,8 +117,8 @@ export function CanvasToolbar({
           label="Ellipse"
           shortcut={["O"]}
           placement="right"
-          className={toolMode === "ellipse" ? "is-active" : ""}
-          aria-pressed={toolMode === "ellipse"}
+          className={effectiveTool === "ellipse" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "ellipse"}
           onClick={() => onToolModeChange("ellipse")}
         >
           <EllipseIcon />
@@ -122,8 +127,8 @@ export function CanvasToolbar({
           label="Text"
           shortcut={["T"]}
           placement="right"
-          className={toolMode === "text" ? "is-active" : ""}
-          aria-pressed={toolMode === "text"}
+          className={effectiveTool === "text" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "text"}
           onClick={() => onToolModeChange("text")}
         >
           <TextIcon />
@@ -132,8 +137,8 @@ export function CanvasToolbar({
           label="Connector"
           shortcut={["L"]}
           placement="right"
-          className={toolMode === "connector" ? "is-active" : ""}
-          aria-pressed={toolMode === "connector"}
+          className={effectiveTool === "connector" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "connector"}
           onClick={() => onToolModeChange("connector")}
         >
           <ConnectorIcon />
@@ -142,93 +147,27 @@ export function CanvasToolbar({
           label="Frame"
           shortcut={["F"]}
           placement="right"
-          className={toolMode === "frame" ? "is-active" : ""}
-          aria-pressed={toolMode === "frame"}
+          className={effectiveTool === "frame" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "frame"}
           onClick={() => onToolModeChange("frame")}
         >
           <FrameIcon />
         </TooltipButton>
       </nav>
 
-      <div className="hud-panel hud-bottom-left" aria-label="Cursor world coordinates">
-        <span className="coord-label">X</span>
-        <span className="coord-value">{cursorWorld ? Math.round(cursorWorld.x) : 0}</span>
-        <span className="coord-divider" aria-hidden="true" />
-        <span className="coord-label">Y</span>
-        <span className="coord-value">{cursorWorld ? Math.round(cursorWorld.y) : 0}</span>
-      </div>
-
-      <div className="hud-panel hud-bottom-right" role="toolbar" aria-label="Viewport controls">
-        <TooltipButton
-          label={GRID_LABELS[gridMode]}
-          placement="top"
-          onClick={onCycleGridMode}
-        >
-          {gridMode === "dots" ? (
-            <GridDotsIcon />
-          ) : gridMode === "lines" ? (
-            <GridLinesIcon />
-          ) : (
-            <GridOffIcon />
+      {activeHint && (
+        <div className="active-tool-hint" role="status" aria-live="polite">
+          <span className="active-tool-dot" aria-hidden="true" />
+          <span>{activeHint}</span>
+          {!isSpacePressed && toolMode !== "hand" && (
+            <kbd className="hint-kbd">Esc</kbd>
           )}
-        </TooltipButton>
+        </div>
+      )}
 
-        <span className="toolbar-divider" aria-hidden="true" />
-
-        <TooltipButton
-          label="Fit to content"
-          shortcut={["Shift", "1"]}
-          placement="top"
-          onClick={onFitToContent}
-        >
-          <FitContentIcon />
-        </TooltipButton>
-
-        <TooltipButton
-          label="Reset viewport"
-          shortcut={["Ctrl", "0"]}
-          placement="top"
-          onClick={onZoomReset}
-        >
-          <ResetViewIcon />
-        </TooltipButton>
-
-        <span className="toolbar-divider" aria-hidden="true" />
-
-        <TooltipButton
-          label="Zoom out"
-          shortcut={["Ctrl", "-"]}
-          placement="top"
-          onClick={onZoomOut}
-        >
-          <ZoomOutIcon />
-        </TooltipButton>
-
-        <button
-          type="button"
-          className="zoom-readout has-tooltip"
-          aria-label={`Current zoom ${zoomPercent}. Reset viewport (Ctrl+0)`}
-          onClick={onZoomReset}
-        >
-          {zoomPercent}
-          <span className="tool-tooltip tooltip-top" aria-hidden="true">
-            <span className="tool-tooltip-label">Reset zoom</span>
-            <span className="tool-tooltip-keys">
-              <kbd className="tool-kbd">Ctrl</kbd>
-              <kbd className="tool-kbd">0</kbd>
-            </span>
-          </span>
-        </button>
-
-        <TooltipButton
-          label="Zoom in"
-          shortcut={["Ctrl", "+"]}
-          placement="top"
-          onClick={onZoomIn}
-        >
-          <ZoomInIcon />
-        </TooltipButton>
-      </div>
-    </div>
+      <CursorCoordinates transientStore={transientStore} />
+    </>
   );
 }
+
+export const CanvasToolbar = memo(CanvasToolbarComponent);

@@ -5,8 +5,10 @@ import type {
   GridMode,
   Point,
   Rect,
+  Viewport,
 } from "@mirro/canvas-engine";
 import type { RefObject } from "react";
+import type { BoardTransientStore } from "./transient-store.js";
 
 export type ToolMode =
   | "select"
@@ -18,12 +20,21 @@ export type ToolMode =
   | "connector"
   | "frame";
 
+export interface ContextMenuRequest {
+  readonly screenPoint: Point;
+  readonly worldPoint: Point;
+  readonly targetObjectId: string | null;
+}
+
 export interface BoardViewportHandle {
   zoomIn(): void;
   zoomOut(): void;
   setZoom(zoom: number): void;
   fitToContent(): void;
   resetViewport(): void;
+  panToWorld(point: Point, animate?: boolean): void;
+  getViewportCenterWorld(): Point;
+  getViewport(): Viewport;
   cancelInteraction?(): void;
 }
 
@@ -35,9 +46,11 @@ export interface BoardCanvasProps {
   store: BoardStore;
   toolMode: ToolMode;
   gridMode: GridMode;
+  snapEnabled?: boolean;
   isSpacePressed?: boolean;
   selectedObjectIds?: readonly string[];
   editingObjectId?: string | null;
+  transientStore?: BoardTransientStore;
   viewportRef?: RefObject<BoardViewportHandle | null>;
   onZoomChange?: (zoom: number) => void;
   onCursorWorldChange?: (point: Point | null) => void;
@@ -48,4 +61,5 @@ export interface BoardCanvasProps {
   onMoveObjects?: (targetIds: readonly string[], delta: Point) => void;
   onResizeObject?: (id: string, rect: Rect) => void;
   onResizeConnector?: (id: string, start: Point, end: Point) => void;
+  onRequestContextMenu?: (request: ContextMenuRequest) => void;
 }

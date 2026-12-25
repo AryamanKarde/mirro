@@ -4,6 +4,7 @@ import { isEditableElement, resolveShortcutAction, shouldIgnoreRepeat } from "./
 
 export interface UseBoardKeyboardShortcutsOptions {
   isEditing: boolean;
+  isModalOpen?: boolean;
   onAction: (action: ShortcutAction) => void;
   onBlurReset?: () => void;
 }
@@ -15,18 +16,24 @@ export interface UseBoardKeyboardShortcutsOptions {
  */
 export function useBoardKeyboardShortcuts({
   isEditing,
+  isModalOpen = false,
   onAction,
   onBlurReset,
 }: UseBoardKeyboardShortcutsOptions): { isSpacePressed: boolean } {
   const [isSpacePressed, setIsSpacePressed] = useState(false);
 
   const isEditingRef = useRef(isEditing);
+  const isModalOpenRef = useRef(isModalOpen);
   const onActionRef = useRef(onAction);
   const onBlurResetRef = useRef(onBlurReset);
 
   useEffect(() => {
     isEditingRef.current = isEditing;
   }, [isEditing]);
+
+  useEffect(() => {
+    isModalOpenRef.current = isModalOpen;
+  }, [isModalOpen]);
 
   useEffect(() => {
     onActionRef.current = onAction;
@@ -44,6 +51,20 @@ export function useBoardKeyboardShortcuts({
 
       const targetIsEditable = isEditableElement(event.target);
       const editing = isEditingRef.current;
+      const modalOpen = isModalOpenRef.current;
+
+      if (modalOpen) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onActionRef.current("cancel_tool");
+        } else if (event.key === "?" || (event.shiftKey && event.key === "/")) {
+          if (!targetIsEditable) {
+            event.preventDefault();
+            onActionRef.current("toggle_shortcuts_help");
+          }
+        }
+        return;
+      }
 
       if (event.code === "Space" && !targetIsEditable && !editing) {
         event.preventDefault();

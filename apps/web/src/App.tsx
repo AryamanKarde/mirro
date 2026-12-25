@@ -1,28 +1,60 @@
 import {
   DUPLICATE_OFFSET,
   cloneObjectsForPaste,
+  computeAlignUpdates,
   computeBringForwardUpdates,
+  computeBringToFrontUpdates,
   computeConnectorBounds,
+  computeDistributeUpdates,
   computeLockUpdates,
   computeMoveUpdates,
   computeSendBackwardUpdates,
+  computeSendToBackUpdates,
+  createBoardObjectForTool,
   createInMemoryBoardStore,
   filterExistingIds,
+  getBoardObjectBounds,
   getDeletableObjectIds,
+  getRectBounds,
   getSelectionLockState,
+  worldToScreen,
 } from "@mirro/canvas-engine";
-import type { BoardObject, BoardObjectPatch, GridMode, Point, Rect } from "@mirro/canvas-engine";
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { BoardViewportHandle, ToolMode } from "./canvas/canvas-adapter.js";
+import type {
+  AlignDirection,
+  BoardObject,
+  BoardObjectPatch,
+  CreateToolType,
+  DistributeAxis,
+  GridMode,
+  Point,
+  Rect,
+} from "@mirro/canvas-engine";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { BoardViewportHandle, ContextMenuRequest, ToolMode } from "./canvas/canvas-adapter.js";
 import type { BoardClipboardState } from "./canvas/interaction-state.js";
 import { cloneForClipboard, getPasteOffset } from "./canvas/interaction-state.js";
 import type { ShortcutAction } from "./canvas/interactions.js";
 import { cycleGridMode, getNudgeDelta } from "./canvas/interactions.js";
 import { ReactFlowBoard } from "./canvas/react-flow/ReactFlowBoard.js";
 import { SAMPLE_BOARD_OBJECTS } from "./canvas/sample-board.js";
+import { createBoardTransientStore } from "./canvas/transient-store.js";
 import { useBoardKeyboardShortcuts } from "./canvas/useBoardKeyboardShortcuts.js";
 import { CanvasToolbar } from "./components/CanvasToolbar.js";
-import { ObjectStyleBar } from "./components/ObjectStyleBar.js";
+import { ContextMenu } from "./components/ContextMenu.js";
+import type { ContextMenuState } from "./components/ContextMenu.js";
+import { EmptyBoardState } from "./components/EmptyBoardState.js";
+import { KeyboardShortcutsModal } from "./components/KeyboardShortcutsModal.js";
+import { MiniMapNavigator } from "./components/MiniMapNavigator.js";
+import { ObjectToolbar } from "./components/ObjectToolbar.js";
+import { TopToolbar } from "./components/TopToolbar.js";
+import { ZoomControls } from "./components/ZoomControls.js";
+
+function getInitialMiniMapOpen(): boolean {
+  if (typeof window === "undefined" || !window.matchMedia) {
+    return true;
+  }
+  return window.matchMedia("(min-width: 1100px)").matches;
+}
 
 export function App() {
   const store = useMemo(
@@ -37,6 +69,8 @@ export function App() {
     [],
   );
 
+  const transientStore = useMemo(() => createBoardTransientStore(), []);
+
   const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
   const getSnapshot = useCallback(() => store.getSnapshot(), [store]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -46,10 +80,28 @@ export function App() {
 
   const [toolMode, setToolMode] = useState<ToolMode>("select");
   const [gridMode, setGridMode] = useState<GridMode>("dots");
-  const [zoom, setZoom] = useState(1);
-  const [cursorWorld, setCursorWorld] = useState<Point | null>(null);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [isMiniMapOpen, setIsMiniMapOpen] = useState<boolean>(getInitialMiniMapOpen);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [hasClipboard, setHasClipboard] = useState(false);
   const [selectedObjectIds, setSelectedObjectIds] = useState<readonly string[]>([]);
   const [editingObjectId, setEditingObjectId] = useState<string | null>(null);
+
+  // Auto-collapse mini-map when narrowing viewport below desktop threshold.
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) {
+      return;
+    }
+    const mq = window.matchMedia("(min-width: 1100px)");
+    const handleChange = (event: MediaQueryListEvent) => {
+      if (!event.matches) {
+        setIsMiniMapOpen(false);
+      }
+    };
+    mq.addEventListener("change", handleChange);
+    return () => mq.removeEventListener("change", handleChange);
+  }, []);
 
   const validSelectedIds = useMemo(
     () => filterExistingIds(selectedObjectIds, snapshot.objects),
@@ -71,11 +123,49 @@ export function App() {
 
   const handleZoomIn = useCallback(() => viewportRef.current?.zoomIn(), []);
   const handleZoomOut = useCallback(() => viewportRef.current?.zoomOut(), []);
+  const handleSetZoom = useCallback((zoom: number) => viewportRef.current?.setZoom(zoom), []);
   const handleZoomReset = useCallback(() => viewportRef.current?.resetViewport(), []);
   const handleFitToContent = useCallback(() => viewportRef.current?.fitToContent(), []);
+  const handlePanToWorld = useCallback(
+    (point: Point) => viewportRef.current?.panToWorld(point, false),
+    [],
+  );
+
   const handleCycleGridMode = useCallback(() => {
     setGridMode((current) => cycleGridMode(current));
   }, []);
+  const handleToggleSnap = useCallback(() => setSnapEnabled((current) => !current), []);
+  const handleToggleMiniMap = useCallback(() => setIsMiniMapOpen((current) => !current), []);
+  const handleCloseMiniMap = useCallback(() => setIsMiniMapOpen(false), []);
+  const handleToggleShortcuts = useCallback(() => setIsShortcutsOpen((current) => !current), []);
+  const handleCloseShortcuts = useCallback(() => setIsShortcutsOpen(false), []);
+  const handleCloseContextMenu = useCallback(() => setContextMenu(null), []);
+
+  const handleRenameBoard = useCallback(
+    (title: string) => {
+      store.updateBoardMeta({ title, updatedAt: new Date().toISOString() });
+    },
+    [store],
+  );
+
+  const handleClearBoard = useCallback(() => {
+    store.clear();
+    setSelectedObjectIds([]);
+    setEditingObjectId(null);
+    setContextMenu(null);
+    setToolMode("select");
+  }, [store]);
+
+  const handleLoadSampleBoard = useCallback(() => {
+    store.replaceObjects(SAMPLE_BOARD_OBJECTS);
+    setSelectedObjectIds([]);
+    setEditingObjectId(null);
+    setContextMenu(null);
+    setToolMode("select");
+    window.requestAnimationFrame(() => {
+      viewportRef.current?.fitToContent();
+    });
+  }, [store]);
 
   const handleSelectedObjectIdsChange = useCallback((ids: readonly string[]) => {
     setSelectedObjectIds(ids);
@@ -87,7 +177,6 @@ export function App() {
       if (!target) {
         return;
       }
-      // Locked objects only allow unlocking; ignore other property mutations.
       if (target.locked && !("locked" in patch && patch.locked === false)) {
         return;
       }
@@ -161,6 +250,7 @@ export function App() {
     const nextClipboard = cloneForClipboard(store.getObjects(), validSelectedIds);
     if (nextClipboard) {
       clipboardRef.current = nextClipboard;
+      setHasClipboard(true);
     }
   }, [store, validSelectedIds]);
 
@@ -222,6 +312,40 @@ export function App() {
     }
   }, [store, validSelectedIds]);
 
+  const handleBringToFront = useCallback(() => {
+    const updates = computeBringToFrontUpdates(store.getObjects(), validSelectedIds);
+    if (updates.length > 0) {
+      store.updateObjects(updates);
+    }
+  }, [store, validSelectedIds]);
+
+  const handleSendToBack = useCallback(() => {
+    const updates = computeSendToBackUpdates(store.getObjects(), validSelectedIds);
+    if (updates.length > 0) {
+      store.updateObjects(updates);
+    }
+  }, [store, validSelectedIds]);
+
+  const handleAlign = useCallback(
+    (direction: AlignDirection) => {
+      const updates = computeAlignUpdates(store.getObjects(), validSelectedIds, direction);
+      if (updates.length > 0) {
+        store.updateObjects(updates);
+      }
+    },
+    [store, validSelectedIds],
+  );
+
+  const handleDistribute = useCallback(
+    (axis: DistributeAxis) => {
+      const updates = computeDistributeUpdates(store.getObjects(), validSelectedIds, axis);
+      if (updates.length > 0) {
+        store.updateObjects(updates);
+      }
+    },
+    [store, validSelectedIds],
+  );
+
   const handleToggleLock = useCallback(() => {
     const nextLocked = selectionLockState !== "all";
     const updates = computeLockUpdates(store.getObjects(), validSelectedIds, nextLocked);
@@ -233,6 +357,16 @@ export function App() {
     }
   }, [editingObjectId, selectionLockState, store, validSelectedIds]);
 
+  const handleStartEdit = useCallback(
+    (id: string) => {
+      const target = store.getObjectById(id);
+      if (!target || target.locked) return;
+      setSelectedObjectIds([id]);
+      setEditingObjectId(id);
+    },
+    [store],
+  );
+
   const handleObjectCreated = useCallback((object: BoardObject) => {
     setToolMode("select");
     setSelectedObjectIds([object.id]);
@@ -243,8 +377,52 @@ export function App() {
     }
   }, []);
 
+  const handleQuickAddAt = useCallback(
+    (tool: CreateToolType, worldPoint: Point) => {
+      const created = createBoardObjectForTool(
+        tool,
+        { start: worldPoint },
+        { existingObjects: store.getObjects() },
+      );
+      store.addObject(created);
+      handleObjectCreated(created);
+    },
+    [handleObjectCreated, store],
+  );
+
+  const handleQuickAddCenter = useCallback(
+    (tool: CreateToolType) => {
+      const center = viewportRef.current?.getViewportCenterWorld() ?? { x: 0, y: 0 };
+      handleQuickAddAt(tool, center);
+    },
+    [handleQuickAddAt],
+  );
+
+  const handleRequestContextMenu = useCallback(
+    (request: ContextMenuRequest) => {
+      if (request.targetObjectId) {
+        setSelectedObjectIds((current) =>
+          current.includes(request.targetObjectId!) ? current : [request.targetObjectId!],
+        );
+        setContextMenu({
+          screenPoint: request.screenPoint,
+          worldPoint: request.worldPoint,
+          mode: "object",
+        });
+      } else {
+        setContextMenu({
+          screenPoint: request.screenPoint,
+          worldPoint: request.worldPoint,
+          mode: "canvas",
+        });
+      }
+    },
+    [],
+  );
+
   const handleToolModeChange = useCallback((nextMode: ToolMode) => {
     setToolMode(nextMode);
+    setContextMenu(null);
     if (nextMode !== "select") {
       setEditingObjectId(null);
     }
@@ -285,7 +463,18 @@ export function App() {
         case "tool_frame":
           handleToolModeChange("frame");
           break;
+        case "toggle_shortcuts_help":
+          setIsShortcutsOpen((open) => !open);
+          break;
         case "cancel_tool":
+          if (isShortcutsOpen) {
+            setIsShortcutsOpen(false);
+            break;
+          }
+          if (contextMenu) {
+            setContextMenu(null);
+            break;
+          }
           viewportRef.current?.cancelInteraction?.();
           setToolMode("select");
           setEditingObjectId(null);
@@ -308,6 +497,18 @@ export function App() {
         case "select_all":
           handleSelectAll();
           break;
+        case "bring_forward":
+          handleBringForward();
+          break;
+        case "send_backward":
+          handleSendBackward();
+          break;
+        case "bring_to_front":
+          handleBringToFront();
+          break;
+        case "send_to_back":
+          handleSendToBack();
+          break;
         case "zoom_in":
           handleZoomIn();
           break;
@@ -323,7 +524,10 @@ export function App() {
       }
     },
     [
+      contextMenu,
       editingObjectId,
+      handleBringForward,
+      handleBringToFront,
       handleCopySelected,
       handleDeleteSelected,
       handleDuplicateSelected,
@@ -331,18 +535,51 @@ export function App() {
       handleMoveObjects,
       handlePasteClipboard,
       handleSelectAll,
+      handleSendBackward,
+      handleSendToBack,
       handleToolModeChange,
       handleZoomIn,
       handleZoomOut,
       handleZoomReset,
+      isShortcutsOpen,
       validSelectedIds,
     ],
   );
 
   const { isSpacePressed } = useBoardKeyboardShortcuts({
     isEditing: editingObjectId !== null,
+    isModalOpen: isShortcutsOpen,
     onAction: handleShortcutAction,
   });
+
+  // Support keyboard ContextMenu / Shift+F10 opening the menu on the active selection.
+  useEffect(() => {
+    const handleContextKey = (event: KeyboardEvent) => {
+      const isContextKey =
+        event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+      if (!isContextKey || isShortcutsOpen || editingObjectId !== null) {
+        return;
+      }
+      if (selectedObjects.length === 0) {
+        return;
+      }
+      const bounds = getRectBounds(selectedObjects.map((obj) => getBoardObjectBounds(obj)));
+      if (!bounds) {
+        return;
+      }
+      event.preventDefault();
+      const { viewport } = transientStore.getViewportSnapshot();
+      const centerWorld = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      const screenPoint = worldToScreen(centerWorld, viewport);
+      setContextMenu({
+        screenPoint,
+        worldPoint: centerWorld,
+        mode: "object",
+      });
+    };
+    window.addEventListener("keydown", handleContextKey);
+    return () => window.removeEventListener("keydown", handleContextKey);
+  }, [editingObjectId, isShortcutsOpen, selectedObjects, transientStore]);
 
   return (
     <main className="whiteboard-shell">
@@ -350,12 +587,12 @@ export function App() {
         store={store}
         toolMode={toolMode}
         gridMode={gridMode}
+        snapEnabled={snapEnabled}
         isSpacePressed={isSpacePressed}
         selectedObjectIds={validSelectedIds}
         editingObjectId={editingObjectId}
+        transientStore={transientStore}
         viewportRef={viewportRef}
-        onZoomChange={setZoom}
-        onCursorWorldChange={setCursorWorld}
         onSelectedObjectIdsChange={handleSelectedObjectIdsChange}
         onEditingObjectIdChange={setEditingObjectId}
         onObjectCreated={handleObjectCreated}
@@ -363,39 +600,114 @@ export function App() {
         onMoveObjects={handleMoveObjects}
         onResizeObject={handleResizeObject}
         onResizeConnector={handleResizeConnector}
+        onRequestContextMenu={handleRequestContextMenu}
       />
-      <CanvasToolbar
-        boardTitle={snapshot.meta.title}
-        toolMode={toolMode}
-        gridMode={gridMode}
-        zoom={zoom}
-        cursorWorld={cursorWorld}
-        onToolModeChange={handleToolModeChange}
-        onCycleGridMode={handleCycleGridMode}
-        onZoomIn={handleZoomIn}
-        onZoomOut={handleZoomOut}
-        onZoomReset={handleZoomReset}
-        onFitToContent={handleFitToContent}
-      />
-      {selectedObjects.length > 0 && (
-        <ObjectStyleBar
-          selectedObjects={selectedObjects}
-          lockState={selectionLockState}
-          onUpdate={handleUpdateObject}
-          onCopy={handleCopySelected}
-          onDuplicate={handleDuplicateSelected}
-          onBringForward={handleBringForward}
-          onSendBackward={handleSendBackward}
-          onToggleLock={handleToggleLock}
-          onDelete={handleDeleteSelected}
-          onStartEdit={(id) => {
-            const target = store.getObjectById(id);
-            if (!target || target.locked) return;
-            setSelectedObjectIds([id]);
-            setEditingObjectId(id);
-          }}
+
+      {snapshot.objects.length === 0 && (
+        <EmptyBoardState
+          onQuickAdd={handleQuickAddCenter}
+          onLoadSampleBoard={handleLoadSampleBoard}
+          onOpenShortcuts={handleToggleShortcuts}
         />
       )}
+
+      <div className="hud-layer" role="region" aria-label="Whiteboard controls">
+        <TopToolbar
+          boardTitle={snapshot.meta.title}
+          objectCount={snapshot.objects.length}
+          snapEnabled={snapEnabled}
+          isMiniMapOpen={isMiniMapOpen}
+          isShortcutsOpen={isShortcutsOpen}
+          onRenameBoard={handleRenameBoard}
+          onToggleSnap={handleToggleSnap}
+          onToggleMiniMap={handleToggleMiniMap}
+          onToggleShortcuts={handleToggleShortcuts}
+          onFitToContent={handleFitToContent}
+          onSelectAll={handleSelectAll}
+          onLoadSampleBoard={handleLoadSampleBoard}
+          onClearBoard={handleClearBoard}
+        />
+
+        <CanvasToolbar
+          toolMode={toolMode}
+          isSpacePressed={isSpacePressed}
+          transientStore={transientStore}
+          onToolModeChange={handleToolModeChange}
+        />
+
+        {selectedObjects.length > 0 && (
+          <ObjectToolbar
+            selectedObjects={selectedObjects}
+            lockState={selectionLockState}
+            transientStore={transientStore}
+            onUpdate={handleUpdateObject}
+            onAlign={handleAlign}
+            onDistribute={handleDistribute}
+            onCopy={handleCopySelected}
+            onDuplicate={handleDuplicateSelected}
+            onBringForward={handleBringForward}
+            onSendBackward={handleSendBackward}
+            onBringToFront={handleBringToFront}
+            onSendToBack={handleSendToBack}
+            onToggleLock={handleToggleLock}
+            onDelete={handleDeleteSelected}
+            onStartEdit={handleStartEdit}
+          />
+        )}
+
+        {isMiniMapOpen && (
+          <MiniMapNavigator
+            objects={snapshot.objects}
+            selectedObjectIds={validSelectedIds}
+            transientStore={transientStore}
+            onPanToWorld={handlePanToWorld}
+            onClose={handleCloseMiniMap}
+          />
+        )}
+
+        <ZoomControls
+          transientStore={transientStore}
+          gridMode={gridMode}
+          onCycleGridMode={handleCycleGridMode}
+          onZoomIn={handleZoomIn}
+          onZoomOut={handleZoomOut}
+          onSetZoom={handleSetZoom}
+          onZoomReset={handleZoomReset}
+          onFitToContent={handleFitToContent}
+        />
+      </div>
+
+      <ContextMenu
+        menu={contextMenu}
+        selectedObjects={selectedObjects}
+        lockState={selectionLockState}
+        hasClipboard={hasClipboard}
+        totalObjects={snapshot.objects.length}
+        gridMode={gridMode}
+        isMiniMapOpen={isMiniMapOpen}
+        onClose={handleCloseContextMenu}
+        onStartEdit={handleStartEdit}
+        onCopy={handleCopySelected}
+        onPaste={handlePasteClipboard}
+        onDuplicate={handleDuplicateSelected}
+        onBringToFront={handleBringToFront}
+        onBringForward={handleBringForward}
+        onSendBackward={handleSendBackward}
+        onSendToBack={handleSendToBack}
+        onAlign={handleAlign}
+        onDistribute={handleDistribute}
+        onToggleLock={handleToggleLock}
+        onDelete={handleDeleteSelected}
+        onQuickAddAt={handleQuickAddAt}
+        onSelectAll={handleSelectAll}
+        onFitToContent={handleFitToContent}
+        onZoomReset={handleZoomReset}
+        onCycleGridMode={handleCycleGridMode}
+        onToggleMiniMap={handleToggleMiniMap}
+        onClearBoard={handleClearBoard}
+      />
+
+      <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={handleCloseShortcuts} />
     </main>
   );
 }

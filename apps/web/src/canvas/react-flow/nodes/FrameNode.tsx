@@ -61,6 +61,7 @@ function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
     editingObjectId,
     isSelectMode,
     onObjectPointerDown,
+    onObjectContextMenu,
     onStartEdit,
     onCommitObject,
     onFinishEdit,
@@ -77,7 +78,7 @@ function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
       style={{
         width: object.width,
         height: object.height,
-        backgroundColor: object.backgroundColor,
+        backgroundColor: object.backgroundColor === "transparent" ? "rgba(255, 255, 255, 0)" : object.backgroundColor,
         borderColor: object.borderColor,
       }}
       onPointerDown={(event) => {
@@ -87,6 +88,10 @@ function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
       onMouseDown={(event) => {
         if (!isSelectMode || isEditing) return;
         event.stopPropagation();
+      }}
+      onContextMenu={(event) => {
+        if (isEditing) return;
+        onObjectContextMenu(object.id, event);
       }}
       onDragStart={(event) => event.preventDefault()}
     >

@@ -44,7 +44,7 @@ function ArrowMarkerDef({
 
 function ConnectorNodeComponent({ data }: NodeProps<Node<ConnectorNodeData, "connector">>) {
   const { object, startLocal, endLocal, width, height } = data;
-  const { selectedObjectIds, activeDragObjectIds, isSelectMode, onObjectPointerDown } =
+  const { selectedObjectIds, activeDragObjectIds, isSelectMode, onObjectPointerDown, onObjectContextMenu } =
     useBoardInteraction();
   const isSelected = selectedObjectIds.has(object.id);
   const isDragging = activeDragObjectIds.has(object.id);
@@ -108,6 +108,9 @@ function ConnectorNodeComponent({ data }: NodeProps<Node<ConnectorNodeData, "con
           }}
           onMouseDown={(event) => {
             event.stopPropagation();
+          }}
+          onContextMenu={(event) => {
+            onObjectContextMenu(object.id, event);
           }}
         />
       )}

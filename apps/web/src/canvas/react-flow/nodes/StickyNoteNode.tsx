@@ -1,18 +1,26 @@
+import type { TextAlign } from "@mirro/canvas-engine";
 import { Handle, Position } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 import { useBoardInteraction } from "../BoardInteractionContext.js";
 import type { StickyNoteNodeData } from "../mappers.js";
 
+function getTextDecoration(underline?: boolean, strikethrough?: boolean): string | undefined {
+  const parts: string[] = [];
+  if (underline) parts.push("underline");
+  if (strikethrough) parts.push("line-through");
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
 function StickyNoteEditor({
   initialText,
-  textColor,
+  textStyle,
   onCommit,
   onCancel,
 }: {
   initialText: string;
-  textColor: string;
+  textStyle: CSSProperties;
   onCommit: (nextText: string) => void;
   onCancel: () => void;
 }) {
@@ -45,7 +53,7 @@ function StickyNoteEditor({
       aria-label="Edit sticky note text"
       value={draft}
       placeholder="Type a note..."
-      style={{ color: textColor }}
+      style={textStyle}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => onCommit(draft)}
       onKeyDown={handleKeyDown}
@@ -65,6 +73,7 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
     editingObjectId,
     isSelectMode,
     onObjectPointerDown,
+    onObjectContextMenu,
     onStartEdit,
     onCommitObject,
     onFinishEdit,
@@ -74,6 +83,15 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
   const isDragging = activeDragObjectIds.has(object.id);
   const isEditing = editingObjectId === object.id;
   const isLocked = Boolean(object.locked);
+  const align: TextAlign = object.align ?? "left";
+  const textStyle: CSSProperties = {
+    color: object.textColor,
+    fontSize: object.fontSize ?? 14,
+    fontWeight: object.fontWeight === "bold" ? 700 : 500,
+    fontStyle: object.fontStyle ?? "normal",
+    textDecoration: getTextDecoration(object.underline, object.strikethrough),
+    textAlign: align,
+  };
 
   return (
     <div
@@ -93,6 +111,10 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
         if (!isSelectMode || isEditing) return;
         event.stopPropagation();
       }}
+      onContextMenu={(event) => {
+        if (isEditing) return;
+        onObjectContextMenu(object.id, event);
+      }}
       onDragStart={(event) => event.preventDefault()}
       onDoubleClick={(event) => {
         if (!isSelectMode || isLocked) return;
@@ -103,7 +125,7 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
       {isEditing ? (
         <StickyNoteEditor
           initialText={object.text}
-          textColor={object.textColor}
+          textStyle={textStyle}
           onCommit={(nextText) => {
             if (nextText !== object.text) {
               onCommitObject(object.id, { text: nextText });
@@ -113,7 +135,10 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
           onCancel={onFinishEdit}
         />
       ) : (
-        <span className={`board-sticky-note-text ${object.text ? "" : "is-placeholder"}`}>
+        <span
+          className={`board-sticky-note-text ${object.text ? "" : "is-placeholder"}`}
+          style={textStyle}
+        >
           {object.text || "Double-click to edit"}
         </span>
       )}

@@ -1,22 +1,24 @@
-import type { TextAlign } from "@mirro/canvas-engine";
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 import { useBoardInteraction } from "../BoardInteractionContext.js";
 import type { TextNodeData } from "../mappers.js";
 
+function getTextDecoration(underline?: boolean, strikethrough?: boolean): string | undefined {
+  const parts: string[] = [];
+  if (underline) parts.push("underline");
+  if (strikethrough) parts.push("line-through");
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
 function TextEditor({
   initialText,
-  fontSize,
-  color,
-  align,
+  textStyle,
   onCommit,
   onCancel,
 }: {
   initialText: string;
-  fontSize: number;
-  color: string;
-  align: TextAlign;
+  textStyle: CSSProperties;
   onCommit: (nextText: string) => void;
   onCancel: () => void;
 }) {
@@ -49,7 +51,7 @@ function TextEditor({
       aria-label="Edit text object"
       value={draft}
       placeholder="Type text..."
-      style={{ fontSize, color, textAlign: align }}
+      style={textStyle}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => onCommit(draft)}
       onKeyDown={handleKeyDown}
@@ -69,6 +71,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
     editingObjectId,
     isSelectMode,
     onObjectPointerDown,
+    onObjectContextMenu,
     onStartEdit,
     onCommitObject,
     onFinishEdit,
@@ -78,6 +81,14 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
   const isDragging = activeDragObjectIds.has(object.id);
   const isEditing = editingObjectId === object.id;
   const isLocked = Boolean(object.locked);
+  const textStyle: CSSProperties = {
+    fontSize: object.fontSize,
+    color: object.color,
+    textAlign: object.align,
+    fontWeight: object.fontWeight === "normal" ? 400 : 600,
+    fontStyle: object.fontStyle ?? "normal",
+    textDecoration: getTextDecoration(object.underline, object.strikethrough),
+  };
 
   return (
     <div
@@ -85,9 +96,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
       style={{
         width: object.width,
         minHeight: object.height,
-        fontSize: object.fontSize,
-        color: object.color,
-        textAlign: object.align,
+        ...textStyle,
       }}
       onPointerDown={(event) => {
         if (!isSelectMode || isEditing) return;
@@ -96,6 +105,10 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
       onMouseDown={(event) => {
         if (!isSelectMode || isEditing) return;
         event.stopPropagation();
+      }}
+      onContextMenu={(event) => {
+        if (isEditing) return;
+        onObjectContextMenu(object.id, event);
       }}
       onDragStart={(event) => event.preventDefault()}
       onDoubleClick={(event) => {
@@ -107,9 +120,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
       {isEditing ? (
         <TextEditor
           initialText={object.text}
-          fontSize={object.fontSize}
-          color={object.color}
-          align={object.align}
+          textStyle={textStyle}
           onCommit={(nextText) => {
             if (nextText !== object.text) {
               onCommitObject(object.id, { text: nextText });

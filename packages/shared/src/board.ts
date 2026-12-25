@@ -15,6 +15,12 @@ export type ShapeKind = z.infer<typeof ShapeKindSchema>;
 export const TextAlignSchema = z.enum(["left", "center", "right"]);
 export type TextAlign = z.infer<typeof TextAlignSchema>;
 
+export const FontWeightSchema = z.enum(["normal", "bold"]);
+export type FontWeight = z.infer<typeof FontWeightSchema>;
+
+export const FontStyleSchema = z.enum(["normal", "italic"]);
+export type FontStyle = z.infer<typeof FontStyleSchema>;
+
 export const ConnectorArrowStyleSchema = z.enum(["none", "arrow", "open_arrow"]);
 export type ConnectorArrowStyle = z.infer<typeof ConnectorArrowStyleSchema>;
 
@@ -42,6 +48,12 @@ export const StickyNoteObjectSchema = BaseBoardObjectSchema.extend({
   backgroundColor: z.string().min(1),
   textColor: z.string().min(1),
   rotation: z.number().finite().optional(),
+  fontSize: z.number().finite().positive().optional(),
+  fontWeight: FontWeightSchema.optional(),
+  fontStyle: FontStyleSchema.optional(),
+  underline: z.boolean().optional(),
+  strikethrough: z.boolean().optional(),
+  align: TextAlignSchema.optional(),
 });
 export type StickyNoteObject = z.infer<typeof StickyNoteObjectSchema>;
 
@@ -53,6 +65,12 @@ export const ShapeObjectSchema = BaseBoardObjectSchema.extend({
   strokeWidth: z.number().finite().nonnegative(),
   text: z.string().optional(),
   textColor: z.string().min(1).optional(),
+  fontSize: z.number().finite().positive().optional(),
+  fontWeight: FontWeightSchema.optional(),
+  fontStyle: FontStyleSchema.optional(),
+  underline: z.boolean().optional(),
+  strikethrough: z.boolean().optional(),
+  align: TextAlignSchema.optional(),
 });
 export type ShapeObject = z.infer<typeof ShapeObjectSchema>;
 
@@ -62,6 +80,10 @@ export const TextObjectSchema = BaseBoardObjectSchema.extend({
   fontSize: z.number().finite().positive(),
   color: z.string().min(1),
   align: TextAlignSchema,
+  fontWeight: FontWeightSchema.optional(),
+  fontStyle: FontStyleSchema.optional(),
+  underline: z.boolean().optional(),
+  strikethrough: z.boolean().optional(),
 });
 export type TextObject = z.infer<typeof TextObjectSchema>;
 

@@ -12,6 +12,7 @@ import type {
   Point,
   Rect,
   ResizeHandle,
+  SnapGuide,
   Viewport,
 } from "@mirro/canvas-engine";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -42,6 +43,7 @@ export interface SelectionOverlayProps {
   dragPreview: DragPreviewState | null;
   resizePreview: ResizePreviewState | null;
   marqueePreview: MarqueePreviewState | null;
+  snapGuides?: readonly SnapGuide[];
   onStartBoxResize: (objectId: string, handle: ResizeHandle, event: ReactPointerEvent) => void;
   onStartConnectorResize: (
     objectId: string,
@@ -104,6 +106,7 @@ export function SelectionOverlay({
   dragPreview,
   resizePreview,
   marqueePreview,
+  snapGuides = [],
   onStartBoxResize,
   onStartConnectorResize,
 }: SelectionOverlayProps) {
@@ -185,12 +188,46 @@ export function SelectionOverlay({
         )
       : null;
 
-  if (selectedObjects.length === 0 && !marqueeScreenRect) {
+  if (selectedObjects.length === 0 && !marqueeScreenRect && snapGuides.length === 0) {
     return null;
   }
 
   return (
     <div className="selection-overlay" aria-hidden="true">
+      {/* Alignment snap guide lines */}
+      {snapGuides.map((guide, index) => {
+        if (guide.axis === "vertical") {
+          const p1 = worldToScreen({ x: guide.position, y: guide.start }, viewport);
+          const p2 = worldToScreen({ x: guide.position, y: guide.end }, viewport);
+          const top = Math.min(p1.y, p2.y);
+          const height = Math.max(1, Math.abs(p2.y - p1.y));
+          return (
+            <div
+              key={`v-${guide.position}-${index}`}
+              className="snap-guide snap-guide-vertical"
+              style={{ left: p1.x, top, height }}
+            >
+              <span className="snap-guide-tick is-start" />
+              <span className="snap-guide-tick is-end" />
+            </div>
+          );
+        }
+        const p1 = worldToScreen({ x: guide.start, y: guide.position }, viewport);
+        const p2 = worldToScreen({ x: guide.end, y: guide.position }, viewport);
+        const left = Math.min(p1.x, p2.x);
+        const width = Math.max(1, Math.abs(p2.x - p1.x));
+        return (
+          <div
+            key={`h-${guide.position}-${index}`}
+            className="snap-guide snap-guide-horizontal"
+            style={{ top: p1.y, left, width }}
+          >
+            <span className="snap-guide-tick is-start" />
+            <span className="snap-guide-tick is-end" />
+          </div>
+        );
+      })}
+
       {/* Individual selected object outlines */}
       {selectedWorldRects.map(({ object, worldRect }) => {
         if (object.type === "connector" && isSingle) {
@@ -298,6 +335,19 @@ export function SelectionOverlay({
           }}
         >
           <span className="selection-lock-badge">Locked</span>
+        </div>
+      )}
+
+      {/* Live dimension readout during box resize */}
+      {resizePreview?.kind === "box" && singleScreenRect && (
+        <div
+          className="resize-dimension-badge"
+          style={{
+            left: singleScreenRect.x + singleScreenRect.width / 2,
+            top: singleScreenRect.y + singleScreenRect.height + 10,
+          }}
+        >
+          {Math.round(resizePreview.currentRect.width)} × {Math.round(resizePreview.currentRect.height)}
         </div>
       )}
 

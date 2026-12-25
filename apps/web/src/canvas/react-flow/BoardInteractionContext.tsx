@@ -1,6 +1,6 @@
 import type { BoardObjectPatch } from "@mirro/canvas-engine";
 import { createContext, useContext } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 
 export interface BoardInteractionContextValue {
   selectedObjectIds: ReadonlySet<string>;
@@ -8,6 +8,7 @@ export interface BoardInteractionContextValue {
   editingObjectId: string | null;
   isSelectMode: boolean;
   onObjectPointerDown: (id: string, event: ReactPointerEvent) => void;
+  onObjectContextMenu: (id: string, event: ReactMouseEvent) => void;
   onStartEdit: (id: string) => void;
   onCommitObject: (id: string, patch: BoardObjectPatch) => void;
   onFinishEdit: () => void;
@@ -22,6 +23,7 @@ const DEFAULT_CONTEXT: BoardInteractionContextValue = {
   editingObjectId: null,
   isSelectMode: true,
   onObjectPointerDown: noop,
+  onObjectContextMenu: noop,
   onStartEdit: noop,
   onCommitObject: noop,
   onFinishEdit: noop,

@@ -34,6 +34,15 @@ export const DUPLICATE_OFFSET: Readonly<Point> = { x: 24, y: 24 };
 export const NUDGE_STEP = 1;
 export const NUDGE_STEP_LARGE = 10;
 export const DRAG_THRESHOLD_PX = 3;
+export const SNAP_THRESHOLD_PX = 6;
+export const MIN_FONT_SIZE = 10;
+export const MAX_FONT_SIZE = 72;
+export const DEFAULT_STICKY_NOTE_FONT_SIZE = 14;
+export const DEFAULT_SHAPE_FONT_SIZE = 13;
+export const FONT_SIZE_PRESETS: readonly number[] = [
+  10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64,
+];
+export const CONNECTOR_STROKE_WIDTHS: readonly number[] = [1.5, 2, 3, 4];
 
 export const DEFAULT_STICKY_NOTE: Readonly<{
   width: number;
@@ -148,48 +157,66 @@ export const STICKY_NOTE_COLORS: readonly string[] = [
 ];
 
 export const SHAPE_FILL_COLORS: readonly string[] = [
+  "transparent",
   "#ffffff",
   "#eef2ff",
+  "#e0f2fe",
   "#f0fdf4",
   "#ecfeff",
   "#fef9c3",
+  "#ffedd5",
   "#fee2e2",
+  "#f3e8ff",
   "#f1f5f9",
 ];
 
 export const SHAPE_STROKE_COLORS: readonly string[] = [
   "#0f172a",
   "#475569",
+  "#94a3b8",
+  "#3b5bfd",
   "#6366f1",
-  "#16a34a",
   "#0891b2",
+  "#16a34a",
   "#d97706",
+  "#ea580c",
   "#dc2626",
+  "#7c3aed",
 ];
 
 export const TEXT_COLORS: readonly string[] = [
   "#0f172a",
-  "#475569",
+  "#334155",
+  "#64748b",
   "#3b5bfd",
+  "#0891b2",
   "#16a34a",
   "#d97706",
   "#dc2626",
+  "#7c3aed",
+  "#ffffff",
 ];
 
 export const FRAME_BORDER_COLORS: readonly string[] = [
   "#cbd5e1",
   "#94a3b8",
+  "#475569",
+  "#3b5bfd",
   "#6366f1",
   "#0891b2",
   "#16a34a",
   "#d97706",
+  "#dc2626",
 ];
 
 export const FRAME_BACKGROUND_COLORS: readonly string[] = [
+  "transparent",
   "rgba(255, 255, 255, 0.72)",
+  "rgba(241, 245, 249, 0.72)",
   "rgba(238, 242, 255, 0.58)",
+  "rgba(224, 242, 254, 0.58)",
   "rgba(240, 253, 244, 0.58)",
   "rgba(236, 254, 255, 0.58)",
   "rgba(254, 249, 195, 0.52)",
-  "rgba(241, 245, 249, 0.72)",
+  "rgba(254, 226, 226, 0.48)",
 ];

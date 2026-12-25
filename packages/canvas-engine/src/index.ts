@@ -5,6 +5,8 @@ export * from "./types.js";
 export * from "./object-defaults.js";
 export * from "./object-factory.js";
 export * from "./object-interactions.js";
+export * from "./object-layout.js";
+export * from "./snapping.js";
 export * from "./serialization.js";
 export * from "./board-store.js";
 export * from "./in-memory-board-store.js";

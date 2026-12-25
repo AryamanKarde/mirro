@@ -226,3 +226,326 @@ export function UnlockIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function BringToFrontIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="8" y="8" width="11" height="11" rx="1.5" fill="currentColor" opacity="0.16" />
+      <rect x="8" y="8" width="11" height="11" rx="1.5" />
+      <path d="M5 14H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v1" />
+    </svg>
+  );
+}
+
+export function SendToBackIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="4" y="4" width="11" height="11" rx="1.5" />
+      <path d="M10 19h9a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-1" />
+      <rect x="4" y="4" width="11" height="11" rx="1.5" fill="currentColor" opacity="0.16" />
+    </svg>
+  );
+}
+
+export function BoldIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} strokeWidth={2.2}>
+      <path d="M7 5h6a3.5 3.5 0 0 1 0 7H7z" />
+      <path d="M7 12h7a3.5 3.5 0 0 1 0 7H7z" />
+    </svg>
+  );
+}
+
+export function ItalicIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M10 5h8M6 19h8M14 5l-4 14" />
+    </svg>
+  );
+}
+
+export function UnderlineIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M7 5v6a5 5 0 0 0 10 0V5" />
+      <path d="M5 19h14" />
+    </svg>
+  );
+}
+
+export function StrikethroughIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M16 7.5A3.5 3.5 0 0 0 12.5 5H11a3 3 0 0 0-2.6 4.5" />
+      <path d="M8 16.5A3.5 3.5 0 0 0 11.5 19H13a3 3 0 0 0 2.6-4.5" />
+      <path d="M4 12h16" />
+    </svg>
+  );
+}
+
+export function AlignTextLeftIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 6h16M4 12h10M4 18h14" />
+    </svg>
+  );
+}
+
+export function AlignTextCenterIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 6h16M7 12h10M5 18h14" />
+    </svg>
+  );
+}
+
+export function AlignTextRightIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 6h16M10 12h10M6 18h14" />
+    </svg>
+  );
+}
+
+export function AlignLeftIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 4v16" />
+      <rect x="8" y="6" width="12" height="4" rx="1" />
+      <rect x="8" y="14" width="8" height="4" rx="1" />
+    </svg>
+  );
+}
+
+export function AlignCenterHIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M12 3v18" />
+      <rect x="5" y="6" width="14" height="4" rx="1" />
+      <rect x="8" y="14" width="8" height="4" rx="1" />
+    </svg>
+  );
+}
+
+export function AlignRightIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M20 4v16" />
+      <rect x="4" y="6" width="12" height="4" rx="1" />
+      <rect x="8" y="14" width="8" height="4" rx="1" />
+    </svg>
+  );
+}
+
+export function AlignTopIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 4h16" />
+      <rect x="6" y="8" width="4" height="12" rx="1" />
+      <rect x="14" y="8" width="4" height="8" rx="1" />
+    </svg>
+  );
+}
+
+export function AlignMiddleVIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M3 12h18" />
+      <rect x="6" y="5" width="4" height="14" rx="1" />
+      <rect x="14" y="8" width="4" height="8" rx="1" />
+    </svg>
+  );
+}
+
+export function AlignBottomIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 20h16" />
+      <rect x="6" y="4" width="4" height="12" rx="1" />
+      <rect x="14" y="8" width="4" height="8" rx="1" />
+    </svg>
+  );
+}
+
+export function DistributeHIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 4v16M20 4v16" />
+      <rect x="9" y="7" width="6" height="10" rx="1" />
+    </svg>
+  );
+}
+
+export function DistributeVIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 4h16M4 20h16" />
+      <rect x="7" y="9" width="10" height="6" rx="1" />
+    </svg>
+  );
+}
+
+export function RoundedRectIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="4" y="6" width="16" height="12" rx="4" />
+    </svg>
+  );
+}
+
+export function DiamondIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <polygon points="12,3 21,12 12,21 3,12" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={14} height={14}>
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={14} height={14}>
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  );
+}
+
+export function CheckIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={14} height={14} strokeWidth={2.2}>
+      <path d="M5 13l4 4L19 7" />
+    </svg>
+  );
+}
+
+export function MoreHorizontalIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} fill="currentColor" stroke="none">
+      <circle cx="5" cy="12" r="1.6" />
+      <circle cx="12" cy="12" r="1.6" />
+      <circle cx="19" cy="12" r="1.6" />
+    </svg>
+  );
+}
+
+export function MagnetIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M6 5v7a6 6 0 0 0 12 0V5" />
+      <path d="M6 5h4v5a2 2 0 0 0 4 0V5h4" />
+      <path d="M6 8h4M14 8h4" />
+    </svg>
+  );
+}
+
+export function MapIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2V6z" />
+      <path d="M9 4v14M15 6v14" />
+    </svg>
+  );
+}
+
+export function KeyboardIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="2.5" y="6" width="19" height="12" rx="2" />
+      <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" />
+    </svg>
+  );
+}
+
+export function EditIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={16} height={16}>
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
+
+export function MinusIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={14} height={14}>
+      <path d="M5 12h14" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={14} height={14}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+export function LayoutSampleIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <rect x="6" y="8" width="5" height="4" rx="0.8" />
+      <rect x="13" y="8" width="5" height="4" rx="0.8" />
+      <path d="M6 16h12" />
+    </svg>
+  );
+}
+
+export function LineSolidIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={16} height={16}>
+      <path d="M3 12h18" strokeWidth={2.2} />
+    </svg>
+  );
+}
+
+export function LineDashedIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps} className={className} width={16} height={16}>
+      <path d="M3 12h4M10 12h4M17 12h4" strokeWidth={2.2} />
+    </svg>
+  );
+}
+
+export function ArrowStylePreviewIcon({
+  style,
+  direction = "end",
+}: {
+  style: "none" | "arrow" | "open_arrow";
+  direction?: "start" | "end";
+}) {
+  return (
+    <svg
+      width={20}
+      height={14}
+      viewBox="0 0 20 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={direction === "start" ? { transform: "scaleX(-1)" } : undefined}
+    >
+      <path d="M2 7h15" />
+      {style === "arrow" && <polygon points="18,7 12.5,3.5 12.5,10.5" fill="currentColor" stroke="none" />}
+      {style === "open_arrow" && <path d="M12.5 3.5L17.5 7l-5 3.5" />}
+    </svg>
+  );
+}

@@ -661,6 +661,98 @@ export function computeSendBackwardUpdates(
   return computeBandReorderUpdates(objects, selectedIds, "backward", now);
 }
 
+function computeBandExtremeReorderUpdates(
+  objects: readonly BoardObject[],
+  selectedIds: readonly string[],
+  destination: "front" | "back",
+  now: string,
+): BoardObjectUpdateEntry[] {
+  if (selectedIds.length === 0) {
+    return [];
+  }
+
+  const selectedSet = new Set(selectedIds);
+  const bands = new Map<ObjectLayerBand, BoardObject[]>();
+  for (const object of objects) {
+    const band = getObjectLayerBand(object.type);
+    const list = bands.get(band);
+    if (list) {
+      list.push(object);
+    } else {
+      bands.set(band, [object]);
+    }
+  }
+
+  const updates: BoardObjectUpdateEntry[] = [];
+
+  for (const [band, bandObjects] of bands.entries()) {
+    if (bandObjects.length < 2) {
+      continue;
+    }
+
+    const ordered = [...bandObjects].sort((a, b) => {
+      if (a.zIndex !== b.zIndex) {
+        return a.zIndex - b.zIndex;
+      }
+      return a.id.localeCompare(b.id);
+    });
+
+    const movable = ordered.filter((object) => selectedSet.has(object.id) && !object.locked);
+    if (movable.length === 0) {
+      continue;
+    }
+
+    const stationary = ordered.filter((object) => !(selectedSet.has(object.id) && !object.locked));
+    const reordered = destination === "front" ? [...stationary, ...movable] : [...movable, ...stationary];
+
+    const unchanged = reordered.every((object, index) => object.id === ordered[index]?.id);
+    if (unchanged) {
+      continue;
+    }
+
+    const baseZ = Math.min(
+      OBJECT_LAYER_BASE[bandObjects[0]?.type ?? (band === "foreground" ? "sticky_note" : band)],
+      ...bandObjects.map((object) => object.zIndex),
+    );
+
+    reordered.forEach((object, index) => {
+      const nextZ = baseZ + index;
+      if (object.zIndex !== nextZ) {
+        updates.push({
+          id: object.id,
+          patch: { zIndex: nextZ, updatedAt: now },
+        });
+      }
+    });
+  }
+
+  return updates;
+}
+
+/**
+ * Brings selected unlocked objects to the very front of their layer bands,
+ * preserving relative stacking order among multi-selected objects.
+ */
+export function computeBringToFrontUpdates(
+  objects: readonly BoardObject[],
+  selectedIds: readonly string[],
+  now: string = defaultNow(),
+): BoardObjectUpdateEntry[] {
+  return computeBandExtremeReorderUpdates(objects, selectedIds, "front", now);
+}
+
+/**
+ * Sends selected unlocked objects to the very back of their layer bands,
+ * preserving relative stacking order among multi-selected objects.
+ */
+export function computeSendToBackUpdates(
+  objects: readonly BoardObject[],
+  selectedIds: readonly string[],
+  now: string = defaultNow(),
+): BoardObjectUpdateEntry[] {
+  return computeBandExtremeReorderUpdates(objects, selectedIds, "back", now);
+}
+
 /**
  * Computes lock/unlock updates for selected objects whose locked flag would change.
  */

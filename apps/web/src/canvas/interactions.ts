@@ -17,6 +17,11 @@ export type ShortcutAction =
   | "paste_clipboard"
   | "duplicate_selected"
   | "select_all"
+  | "bring_forward"
+  | "send_backward"
+  | "bring_to_front"
+  | "send_to_back"
+  | "toggle_shortcuts_help"
   | "nudge_up"
   | "nudge_down"
   | "nudge_left"
@@ -97,6 +102,10 @@ export function resolveShortcutAction(event: ShortcutKeyEvent): ShortcutAction |
         return "reset_viewport";
       case "1":
         return "fit_to_content";
+      case "]":
+        return !event.shiftKey ? "bring_to_front" : null;
+      case "[":
+        return !event.shiftKey ? "send_to_back" : null;
       default:
         return null;
     }
@@ -121,8 +130,16 @@ export function resolveShortcutAction(event: ShortcutKeyEvent): ShortcutAction |
     return "fit_to_content";
   }
 
+  if (event.key === "?" || (event.shiftKey && event.key === "/")) {
+    return "toggle_shortcuts_help";
+  }
+
   if (!event.shiftKey) {
     switch (key) {
+      case "]":
+        return "bring_forward";
+      case "[":
+        return "send_backward";
       case "v":
         return "tool_select";
       case "h":
