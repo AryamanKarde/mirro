@@ -25,6 +25,7 @@
     "db:validate": "npm run validate --workspace=@mirro/database",
     "db:push": "npm run push --workspace=@mirro/database",
     "db:migrate": "npm run migrate --workspace=@mirro/database",
+    "db:seed": "npm run seed --workspace=@mirro/database",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down"
   },

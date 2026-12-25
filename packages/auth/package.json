@@ -23,7 +23,9 @@
     "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "dependencies": {
-    "@mirro/shared": "*"
+    "@mirro/shared": "*",
+    "argon2": "^0.45.3",
+    "jose": "^6.3.1"
   },
   "devDependencies": {
     "@mirro/config": "*"

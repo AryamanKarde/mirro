@@ -1,0 +1,620 @@
+import type {
+  ActivityEventSummary,
+  ActivityListQuery,
+  AuthResponse,
+  BoardCollaboratorSummary,
+  BoardDocumentResponse,
+  BoardEffectiveAccess,
+  BoardGrantSummary,
+  BoardListQuery,
+  BoardRole,
+  BoardSummary,
+  CommentListQuery,
+  CommentSummary,
+  CreateCommentRequest,
+  CreateWsTicketResponse,
+  CreatedInvitationResponse,
+  CreatedShareLinkResponse,
+  InvitationSummary,
+  NotificationListQuery,
+  NotificationSummary,
+  PaginationMeta,
+  ResolvedShareLinkResponse,
+  SaveBoardDocumentRequest,
+  SaveBoardDocumentResponse,
+  ShareLinkSummary,
+  UpdateCommentRequest,
+  WorkspaceMemberSummary,
+  WorkspaceRole,
+  WorkspaceSummary,
+} from "@mirro/shared";
+
+const DEFAULT_API_URL = "http://localhost:4000";
+const ACCESS_TOKEN_STORAGE_KEY = "mirro:access-token";
+
+export class ApiClientError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly isNetworkError = false,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = "ApiClientError";
+  }
+}
+
+export interface TokenStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface MirroApiClientOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  tokenStorage?: TokenStorage | null;
+}
+
+function getDefaultBaseUrl(): string {
+  const envUrl =
+    typeof import.meta !== "undefined" && import.meta.env
+      ? (import.meta.env.VITE_API_URL as string | undefined)
+      : undefined;
+  return (envUrl?.trim() || DEFAULT_API_URL).replace(/\/+$/, "");
+}
+
+function getDefaultTokenStorage(): TokenStorage | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function buildQueryString(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") {
+      search.set(key, String(value));
+    }
+  }
+  const encoded = search.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+/**
+ * Typed REST API client for Mirro's server-backed auth, workspace, board,
+ * and document endpoints. Supports Bearer access token injection and
+ * automatic refresh retry via the HttpOnly refresh cookie on 401.
+ */
+export class MirroApiClient {
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly tokenStorage: TokenStorage | null;
+  private accessToken: string | null = null;
+  private refreshPromise: Promise<boolean> | null = null;
+
+  constructor(options?: MirroApiClientOptions) {
+    this.baseUrl = (options?.baseUrl ?? getDefaultBaseUrl()).replace(/\/+$/, "");
+    this.fetchImpl = options?.fetchImpl ?? ((...args) => fetch(...args));
+    this.tokenStorage =
+      options && "tokenStorage" in options ? (options.tokenStorage ?? null) : getDefaultTokenStorage();
+    if (this.tokenStorage) {
+      try {
+        this.accessToken = this.tokenStorage.getItem(ACCESS_TOKEN_STORAGE_KEY);
+      } catch {
+        this.accessToken = null;
+      }
+    }
+  }
+
+  getAccessToken(): string | null {
+    return this.accessToken;
+  }
+
+  setAccessToken(token: string | null): void {
+    this.accessToken = token;
+    if (!this.tokenStorage) {
+      return;
+    }
+    try {
+      if (token) {
+        this.tokenStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
+      } else {
+        this.tokenStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors; token stays in memory.
+    }
+  }
+
+  hasAuth(): boolean {
+    return Boolean(this.accessToken);
+  }
+
+  private async attemptRefresh(): Promise<boolean> {
+    if (this.refreshPromise) {
+      return this.refreshPromise;
+    }
+    this.refreshPromise = (async () => {
+      try {
+        const res = await this.fetchImpl(`${this.baseUrl}/api/auth/refresh`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+        });
+        if (!res.ok) {
+          this.setAccessToken(null);
+          return false;
+        }
+        const data = (await res.json()) as { accessToken?: string };
+        if (typeof data.accessToken === "string" && data.accessToken.length > 0) {
+          this.setAccessToken(data.accessToken);
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      } finally {
+        this.refreshPromise = null;
+      }
+    })();
+    return this.refreshPromise;
+  }
+
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    allowRefresh = true,
+  ): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (init.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    if (this.accessToken && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${this.accessToken}`);
+    }
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        credentials: "include",
+      });
+    } catch (error) {
+      throw new ApiClientError(
+        0,
+        "NETWORK_ERROR",
+        error instanceof Error ? error.message : "Network request failed. Check your connection.",
+        true,
+      );
+    }
+
+    if (response.status === 401 && allowRefresh && !path.startsWith("/api/auth/")) {
+      const refreshed = await this.attemptRefresh();
+      if (refreshed) {
+        return this.request<T>(path, init, false);
+      }
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    let body: unknown;
+    try {
+      const text = await response.text();
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+
+    if (!response.ok) {
+      const errObj =
+        body && typeof body === "object" && "error" in body
+          ? (body as { error?: { code?: string; message?: string; details?: unknown } }).error
+          : undefined;
+      throw new ApiClientError(
+        response.status,
+        errObj?.code ?? `HTTP_${response.status}`,
+        errObj?.message ?? `Request failed with status ${response.status}`,
+        false,
+        errObj?.details,
+      );
+    }
+
+    return body as T;
+  }
+
+  // ---- Auth ----
+
+  async register(input: { email: string; password: string; displayName: string }): Promise<AuthResponse> {
+    const res = await this.request<AuthResponse>(
+      "/api/auth/register",
+      { method: "POST", body: JSON.stringify(input) },
+      false,
+    );
+    this.setAccessToken(res.accessToken);
+    return res;
+  }
+
+  async login(input: { email: string; password: string }): Promise<AuthResponse> {
+    const res = await this.request<AuthResponse>(
+      "/api/auth/login",
+      { method: "POST", body: JSON.stringify(input) },
+      false,
+    );
+    this.setAccessToken(res.accessToken);
+    return res;
+  }
+
+  async logout(): Promise<void> {
+    try {
+      await this.request<void>("/api/auth/logout", { method: "POST" }, false);
+    } finally {
+      this.setAccessToken(null);
+    }
+  }
+
+  async getMe(): Promise<{ user: AuthResponse["user"] }> {
+    return this.request<{ user: AuthResponse["user"] }>("/api/auth/me");
+  }
+
+  // ---- Workspaces ----
+
+  async listWorkspaces(page = 1, limit = 50): Promise<{
+    workspaces: WorkspaceSummary[];
+    pagination: PaginationMeta;
+  }> {
+    return this.request(`/api/workspaces${buildQueryString({ page, limit })}`);
+  }
+
+  async createWorkspace(name: string): Promise<{ workspace: WorkspaceSummary }> {
+    return this.request("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  // ---- Boards ----
+
+  async listBoards(query?: Partial<BoardListQuery>): Promise<{
+    boards: BoardSummary[];
+    pagination: PaginationMeta;
+  }> {
+    const qs = buildQueryString({
+      page: query?.page,
+      limit: query?.limit,
+      archived: query?.archived,
+      workspaceId: query?.workspaceId,
+      search: query?.search,
+    });
+    return this.request(`/api/boards${qs}`);
+  }
+
+  async createBoard(
+    workspaceId: string,
+    input: { title: string; description?: string | null; accessMode?: "INHERIT" | "RESTRICTED" },
+  ): Promise<{ board: BoardSummary }> {
+    return this.request(`/api/workspaces/${encodeURIComponent(workspaceId)}/boards`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async duplicateBoard(boardId: string, title?: string): Promise<{ board: BoardSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify(title ? { title } : {}),
+    });
+  }
+
+  async archiveBoard(boardId: string): Promise<{ board: BoardSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/archive`, {
+      method: "POST",
+    });
+  }
+
+  async restoreBoard(boardId: string): Promise<{ board: BoardSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/restore`, {
+      method: "POST",
+    });
+  }
+
+  async deleteBoard(boardId: string): Promise<void> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async getBoardAccess(boardId: string): Promise<{ access: BoardEffectiveAccess }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/access`);
+  }
+
+  async updateBoardAccessMode(
+    boardId: string,
+    accessMode: "INHERIT" | "RESTRICTED",
+  ): Promise<{ board: BoardSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/access`, {
+      method: "PATCH",
+      body: JSON.stringify({ accessMode }),
+    });
+  }
+
+  async listBoardCollaborators(
+    boardId: string,
+  ): Promise<{ collaborators: BoardCollaboratorSummary[] }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/collaborators`);
+  }
+
+  // ---- Workspace & board role management ----
+
+  async addWorkspaceMemberRoles(
+    workspaceId: string,
+    membershipId: string,
+    roleCodes: WorkspaceRole[],
+  ): Promise<{ member: WorkspaceMemberSummary }> {
+    return this.request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}/roles`,
+      { method: "POST", body: JSON.stringify({ roleCodes }) },
+    );
+  }
+
+  async removeWorkspaceMemberRole(
+    workspaceId: string,
+    membershipId: string,
+    roleCode: WorkspaceRole,
+  ): Promise<{ member: WorkspaceMemberSummary }> {
+    return this.request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}/roles/${encodeURIComponent(roleCode)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async createBoardGrant(
+    boardId: string,
+    input: { userId?: string; email?: string; roleCodes: BoardRole[] },
+  ): Promise<{ grant: BoardGrantSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/grants`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async addBoardGrantRoles(
+    boardId: string,
+    grantId: string,
+    roleCodes: BoardRole[],
+  ): Promise<{ grant: BoardGrantSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/grants/${encodeURIComponent(grantId)}/roles`,
+      { method: "POST", body: JSON.stringify({ roleCodes }) },
+    );
+  }
+
+  async removeBoardGrantRole(
+    boardId: string,
+    grantId: string,
+    roleCode: BoardRole,
+  ): Promise<{ grant: BoardGrantSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/grants/${encodeURIComponent(grantId)}/roles/${encodeURIComponent(roleCode)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async revokeBoardGrant(boardId: string, grantId: string): Promise<void> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/grants/${encodeURIComponent(grantId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  // ---- Invitations & share links ----
+
+  async createWorkspaceInvitation(
+    workspaceId: string,
+    input: { email: string; roleCode: WorkspaceRole; expiresInHours?: number },
+  ): Promise<CreatedInvitationResponse> {
+    return this.request(`/api/workspaces/${encodeURIComponent(workspaceId)}/invitations`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async createBoardInvitation(
+    boardId: string,
+    input: { email: string; roleCode: BoardRole; expiresInHours?: number },
+  ): Promise<CreatedInvitationResponse> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/invitations`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async listMyInvitations(): Promise<{
+    invitations: InvitationSummary[];
+    pagination: PaginationMeta;
+  }> {
+    return this.request("/api/invitations/me");
+  }
+
+  async acceptInvitationByToken(token: string): Promise<{ invitation: InvitationSummary }> {
+    return this.request("/api/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  async listShareLinks(boardId: string): Promise<{
+    shareLinks: ShareLinkSummary[];
+    pagination: PaginationMeta;
+  }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/share-links`);
+  }
+
+  async createShareLink(
+    boardId: string,
+    input: { roleCode?: BoardRole; readOnly?: boolean; expiresAt?: string | null; maxUses?: number | null },
+  ): Promise<CreatedShareLinkResponse> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/share-links`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async revokeShareLink(boardId: string, shareLinkId: string): Promise<void> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/share-links/${encodeURIComponent(shareLinkId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async resolveShareLink(token: string): Promise<ResolvedShareLinkResponse> {
+    return this.request(
+      "/api/share-links/resolve",
+      { method: "POST", body: JSON.stringify({ token }) },
+      false,
+    );
+  }
+
+  // ---- Comments ----
+
+  async listComments(
+    boardId: string,
+    query?: Partial<CommentListQuery>,
+  ): Promise<{ comments: CommentSummary[]; pagination: PaginationMeta }> {
+    const qs = buildQueryString({
+      page: query?.page,
+      limit: query?.limit,
+      resolved: query?.resolved,
+      objectId: query?.objectId,
+    });
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/comments${qs}`);
+  }
+
+  async createComment(
+    boardId: string,
+    input: CreateCommentRequest,
+  ): Promise<{ comment: CommentSummary }> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/comments`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateComment(
+    boardId: string,
+    commentId: string,
+    input: UpdateCommentRequest,
+  ): Promise<{ comment: CommentSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+  }
+
+  async deleteComment(boardId: string, commentId: string): Promise<void> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async resolveComment(boardId: string, commentId: string): Promise<{ comment: CommentSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/comments/${encodeURIComponent(commentId)}/resolve`,
+      { method: "POST" },
+    );
+  }
+
+  async reopenComment(boardId: string, commentId: string): Promise<{ comment: CommentSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/comments/${encodeURIComponent(commentId)}/reopen`,
+      { method: "POST" },
+    );
+  }
+
+  // ---- Notifications & Activity ----
+
+  async listNotifications(
+    query?: Partial<NotificationListQuery>,
+  ): Promise<{
+    notifications: NotificationSummary[];
+    unreadCount: number;
+    pagination: PaginationMeta;
+  }> {
+    const qs = buildQueryString({
+      page: query?.page,
+      limit: query?.limit,
+      unreadOnly: query?.unreadOnly,
+    });
+    return this.request(`/api/notifications${qs}`);
+  }
+
+  async markNotificationRead(notificationId: string): Promise<{ notification: NotificationSummary }> {
+    return this.request(`/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+      method: "POST",
+    });
+  }
+
+  async markAllNotificationsRead(): Promise<{ markedCount: number }> {
+    return this.request("/api/notifications/read-all", { method: "POST" });
+  }
+
+  async listWorkspaceActivity(
+    workspaceId: string,
+    query?: Partial<ActivityListQuery>,
+  ): Promise<{ events: ActivityEventSummary[]; pagination: PaginationMeta }> {
+    const qs = buildQueryString({
+      page: query?.page,
+      limit: query?.limit,
+      type: query?.type,
+    });
+    return this.request(`/api/workspaces/${encodeURIComponent(workspaceId)}/activity${qs}`);
+  }
+
+  async listBoardActivity(
+    boardId: string,
+    query?: Partial<ActivityListQuery>,
+  ): Promise<{ events: ActivityEventSummary[]; pagination: PaginationMeta }> {
+    const qs = buildQueryString({
+      page: query?.page,
+      limit: query?.limit,
+      type: query?.type,
+    });
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/activity${qs}`);
+  }
+
+  // ---- Board documents ----
+
+  async getBoardDocument(boardId: string): Promise<BoardDocumentResponse> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/document`);
+  }
+
+  async createWsTicket(boardId: string): Promise<CreateWsTicketResponse> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/ws-ticket`, {
+      method: "POST",
+    });
+  }
+
+  async saveBoardDocument(
+    boardId: string,
+    payload: SaveBoardDocumentRequest,
+  ): Promise<SaveBoardDocumentResponse> {
+    return this.request(`/api/boards/${encodeURIComponent(boardId)}/document`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+}
+
+export function createMirroApiClient(options?: MirroApiClientOptions): MirroApiClient {
+  return new MirroApiClient(options);
+}

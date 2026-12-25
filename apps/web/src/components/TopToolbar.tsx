@@ -1,6 +1,8 @@
+import type { CollaboratorState, RealtimeConnectionStatus } from "@mirro/shared";
 import { memo, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
 import type { PersistenceStatus } from "../persistence/useBoardPersistence.js";
+import { CollaboratorPresenceBar } from "./CollaboratorPresenceBar.js";
 import {
   DownloadIcon,
   FitContentIcon,
@@ -28,6 +30,14 @@ export interface TopToolbarProps {
   redoLabel: string | null;
   persistenceStatus: PersistenceStatus;
   persistenceError: string | null;
+  storageMode?: "local" | "server";
+  realtimeStatus?: RealtimeConnectionStatus;
+  realtimeError?: string | null;
+  isReadOnly?: boolean;
+  readOnlyReason?: string | null;
+  collaborators?: readonly CollaboratorState[];
+  onOpenBoards?: () => void;
+  onRetrySave?: () => void;
   onRenameBoard: (title: string) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -42,35 +52,125 @@ export interface TopToolbarProps {
   onClearBoard: () => void;
 }
 
-function getPersistenceBadge(status: PersistenceStatus, error: string | null): {
+function getRealtimeBadge(
+  status: RealtimeConnectionStatus,
+  error: string | null,
+  isReadOnly: boolean,
+  readOnlyReason: string | null,
+): {
   label: string;
   title: string;
   className: string;
 } {
+  if (isReadOnly && (status === "connected" || status === "syncing")) {
+    return {
+      label: "Read-only",
+      title: readOnlyReason ?? "You have view-only access to this board",
+      className: "is-readonly",
+    };
+  }
   switch (status) {
+    case "connecting":
+      return {
+        label: "Connecting…",
+        title: "Connecting to live collaboration session…",
+        className: "is-saving",
+      };
+    case "connected":
+      return {
+        label: "Live",
+        title: "Connected — changes sync in real time",
+        className: "is-saved",
+      };
+    case "syncing":
+      return {
+        label: "Syncing…",
+        title: "Syncing changes with collaborators…",
+        className: "is-saving",
+      };
+    case "reconnecting":
+      return {
+        label: "Reconnecting…",
+        title: error ?? "Connection interrupted — reconnecting automatically…",
+        className: "is-saving",
+      };
+    case "offline":
+      return {
+        label: "Offline",
+        title: error ?? "Offline — edits are kept locally and will merge on reconnect",
+        className: "is-error",
+      };
+    case "unauthorized":
+      return {
+        label: "No access",
+        title: error ?? "Your access to this board was denied or revoked",
+        className: "is-error",
+      };
+    case "error":
+      return {
+        label: "Sync error",
+        title: error ?? "Real-time collaboration error",
+        className: "is-error",
+      };
+    case "local":
+    default:
+      return {
+        label: "Cloud",
+        title: "Synced with Mirro server",
+        className: "",
+      };
+  }
+}
+
+function getPersistenceBadge(
+  status: PersistenceStatus,
+  error: string | null,
+  storageMode: "local" | "server",
+): {
+  label: string;
+  title: string;
+  className: string;
+} {
+  const scope = storageMode === "server" ? "on server" : "locally in this browser";
+  switch (status) {
+    case "loading":
+      return {
+        label: "Loading…",
+        title: "Loading board from server…",
+        className: "is-saving",
+      };
     case "saved":
       return {
         label: "Saved",
-        title: "All changes saved locally in this browser",
+        title: `All changes saved ${scope}`,
         className: "is-saved",
       };
     case "saving":
       return {
         label: "Saving…",
-        title: "Saving changes locally…",
+        title: `Saving changes ${scope}…`,
         className: "is-saving",
+      };
+    case "offline":
+      return {
+        label: "Offline",
+        title: error ?? "Offline — changes kept in a recovery draft until reconnected",
+        className: "is-error",
       };
     case "error":
       return {
         label: "Not saved",
-        title: error ?? "Changes could not be saved locally",
+        title: error ?? `Changes could not be saved ${scope}`,
         className: "is-error",
       };
     case "idle":
     default:
       return {
-        label: "Local",
-        title: "Stored locally in this browser",
+        label: storageMode === "server" ? "Cloud" : "Local",
+        title:
+          storageMode === "server"
+            ? "Synced with Mirro server"
+            : "Stored locally in this browser",
         className: "",
       };
   }
@@ -92,6 +192,14 @@ function TopToolbarComponent({
   redoLabel,
   persistenceStatus,
   persistenceError,
+  storageMode = "local",
+  realtimeStatus = "local",
+  realtimeError = null,
+  isReadOnly = false,
+  readOnlyReason = null,
+  collaborators = [],
+  onOpenBoards,
+  onRetrySave,
   onRenameBoard,
   onUndo,
   onRedo,
@@ -114,7 +222,10 @@ function TopToolbarComponent({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const badge = getPersistenceBadge(persistenceStatus, persistenceError);
+  const badge =
+    storageMode === "server" && realtimeStatus !== "local"
+      ? getRealtimeBadge(realtimeStatus, realtimeError, isReadOnly, readOnlyReason)
+      : getPersistenceBadge(persistenceStatus, persistenceError, storageMode);
 
   const closeMenu = () => {
     setMenuOpen(false);
@@ -226,6 +337,34 @@ function TopToolbarComponent({
         >
           {badge.label}
         </span>
+
+        {storageMode === "server" && collaborators.length > 0 && (
+          <CollaboratorPresenceBar collaborators={collaborators} />
+        )}
+
+        {onRetrySave &&
+          (persistenceStatus === "error" ||
+            persistenceStatus === "offline" ||
+            realtimeStatus === "error" ||
+            realtimeStatus === "offline") && (
+            <button
+              type="button"
+              className="board-retry-btn"
+              onClick={onRetrySave}
+            >
+              Retry
+            </button>
+          )}
+
+        {onOpenBoards && (
+          <button
+            type="button"
+            className="board-nav-btn"
+            onClick={onOpenBoards}
+          >
+            Boards
+          </button>
+        )}
 
         <span className="toolbar-divider" aria-hidden="true" />
 

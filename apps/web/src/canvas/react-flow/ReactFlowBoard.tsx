@@ -85,12 +85,14 @@ import {
 } from "./BoardInteractionContext.js";
 import { createFlowSceneMapper } from "./mappers.js";
 import { MIRRO_NODE_TYPES } from "./nodes/node-types.js";
+import { RemotePresenceOverlay } from "./RemotePresenceOverlay.js";
 import { SelectionOverlay } from "./SelectionOverlay.js";
 import type { HoveredAttachmentFeedback } from "./SelectionOverlay.js";
 
 const ANIMATION_DURATION_MS = 220;
 const ATTACH_PULSE_DURATION_MS = 480;
 const EMPTY_SELECTION: readonly string[] = [];
+const EMPTY_COLLABORATORS: readonly [] = [];
 const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
 
 interface PendingPointerMove {
@@ -158,6 +160,7 @@ function ReactFlowBoardInner({
   isSpacePressed = false,
   selectedObjectIds = EMPTY_SELECTION,
   editingObjectId = null,
+  collaborators = EMPTY_COLLABORATORS,
   transientStore,
   viewportRef,
   onZoomChange,
@@ -1554,6 +1557,14 @@ function ReactFlowBoardInner({
           onStartBoxResize={handleStartBoxResize}
           onStartConnectorResize={handleStartConnectorResize}
         />
+
+        {collaborators.length > 0 && (
+          <RemotePresenceOverlay
+            objects={previewObjects}
+            collaborators={collaborators}
+            transientStore={transientStore}
+          />
+        )}
 
         {isCreateOverlayActive && (
           <div

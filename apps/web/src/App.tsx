@@ -13,9 +13,7 @@ import {
   computeResizeObjectUpdates,
   computeSendBackwardUpdates,
   computeSendToBackUpdates,
-  createBoardHistory,
   createBoardObjectForTool,
-  createInMemoryBoardStore,
   filterExistingIds,
   getBoardObjectBounds,
   getDeletableObjectIds,
@@ -36,6 +34,8 @@ import type {
   Point,
   Rect,
 } from "@mirro/canvas-engine";
+import { createYjsBoardHistory, createYjsBoardStore } from "@mirro/crdt";
+import type { YjsBoardStore } from "@mirro/crdt";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   BoardViewportHandle,
@@ -58,10 +58,13 @@ import { EmptyBoardState } from "./components/EmptyBoardState.js";
 import { KeyboardShortcutsModal } from "./components/KeyboardShortcutsModal.js";
 import { MiniMapNavigator } from "./components/MiniMapNavigator.js";
 import { ObjectToolbar } from "./components/ObjectToolbar.js";
+import { ServerBoardsModal } from "./components/ServerBoardsModal.js";
 import { ToastNotice } from "./components/ToastNotice.js";
 import type { ToastMessage, ToastTone } from "./components/ToastNotice.js";
 import { TopToolbar } from "./components/TopToolbar.js";
 import { ZoomControls } from "./components/ZoomControls.js";
+import { createMirroApiClient } from "./api/mirro-api-client.js";
+import { useBoardCollaboration } from "./collaboration/useBoardCollaboration.js";
 import { downloadBoardJson, readBoardJsonFile } from "./persistence/board-io.js";
 import { createLocalBoardRepository } from "./persistence/local-board-repository.js";
 import { useBoardPersistence } from "./persistence/useBoardPersistence.js";
@@ -70,7 +73,29 @@ import type { PersistenceStatus } from "./persistence/useBoardPersistence.js";
 const DEFAULT_BOARD_ID = "mirro-foundation-board";
 const DEFAULT_BOARD_TITLE = "Untitled board";
 const TOAST_AUTO_DISMISS_MS = 4000;
+const DEFAULT_API_CLIENT = createMirroApiClient();
 const DEFAULT_BOARD_REPOSITORY = createLocalBoardRepository();
+
+function readActiveServerBoardIdFromUrl(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const param = new URLSearchParams(window.location.search).get("board")?.trim();
+  return param ? param : null;
+}
+
+function writeActiveServerBoardIdToUrl(boardId: string | null): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const url = new URL(window.location.href);
+  if (boardId) {
+    url.searchParams.set("board", boardId);
+  } else {
+    url.searchParams.delete("board");
+  }
+  window.history.replaceState(null, "", url.toString());
+}
 
 const COALESCEABLE_STYLE_KEYS = new Set([
   "backgroundColor",
@@ -109,7 +134,7 @@ function getPatchHistoryMeta(patch: BoardObjectPatch): {
 
 interface InitialBoardBootstrap {
   repository: ReturnType<typeof createLocalBoardRepository>;
-  store: ReturnType<typeof createInMemoryBoardStore>;
+  store: YjsBoardStore;
   initialStatus: PersistenceStatus;
   initialError: string | null;
   initialToast: ToastMessage | null;
@@ -124,7 +149,7 @@ function createInitialBoardBootstrap(
   if (loadResult.status === "found") {
     return {
       repository,
-      store: createInMemoryBoardStore({
+      store: createYjsBoardStore({
         meta: {
           ...loadResult.board.meta,
           id: DEFAULT_BOARD_ID,
@@ -146,7 +171,7 @@ function createInitialBoardBootstrap(
   if (loadResult.status === "corrupted") {
     return {
       repository,
-      store: createInMemoryBoardStore({
+      store: createYjsBoardStore({
         meta: {
           id: DEFAULT_BOARD_ID,
           title: DEFAULT_BOARD_TITLE,
@@ -166,7 +191,7 @@ function createInitialBoardBootstrap(
   if (loadResult.status === "error") {
     return {
       repository,
-      store: createInMemoryBoardStore({
+      store: createYjsBoardStore({
         meta: {
           id: DEFAULT_BOARD_ID,
           title: DEFAULT_BOARD_TITLE,
@@ -181,7 +206,7 @@ function createInitialBoardBootstrap(
 
   return {
     repository,
-    store: createInMemoryBoardStore({
+    store: createYjsBoardStore({
       meta: {
         id: DEFAULT_BOARD_ID,
         title: DEFAULT_BOARD_TITLE,
@@ -195,13 +220,58 @@ function createInitialBoardBootstrap(
 }
 
 export function App() {
-  const [bootstrap] = useState<InitialBoardBootstrap>(() =>
-    createInitialBoardBootstrap(DEFAULT_BOARD_REPOSITORY),
+  const [activeServerBoardId, setActiveServerBoardId] = useState<string | null>(() =>
+    readActiveServerBoardIdFromUrl(),
   );
-  const repository = DEFAULT_BOARD_REPOSITORY;
+
+  const handleOpenBoardMode = useCallback((nextServerBoardId: string | null) => {
+    writeActiveServerBoardIdToUrl(nextServerBoardId);
+    setActiveServerBoardId(nextServerBoardId);
+  }, []);
+
+  return (
+    <BoardSessionView
+      key={activeServerBoardId ?? "local"}
+      activeServerBoardId={activeServerBoardId}
+      onOpenBoardMode={handleOpenBoardMode}
+    />
+  );
+}
+
+interface BoardSessionViewProps {
+  activeServerBoardId: string | null;
+  onOpenBoardMode: (nextServerBoardId: string | null) => void;
+}
+
+function BoardSessionView({
+  activeServerBoardId,
+  onOpenBoardMode,
+}: BoardSessionViewProps) {
+  const [isServerBoardsOpen, setIsServerBoardsOpen] = useState(false);
+  const [serverBoardHydrated, setServerBoardHydrated] = useState<boolean>(
+    () => activeServerBoardId === null,
+  );
+
+  const [bootstrap] = useState<InitialBoardBootstrap>(() =>
+    activeServerBoardId
+      ? {
+          repository: DEFAULT_BOARD_REPOSITORY,
+          store: createYjsBoardStore({
+            meta: {
+              id: activeServerBoardId,
+            },
+            initialObjects: [],
+          }),
+          initialStatus: "loading",
+          initialError: null,
+          initialToast: null,
+        }
+      : createInitialBoardBootstrap(DEFAULT_BOARD_REPOSITORY),
+  );
+  const activeRepository = DEFAULT_BOARD_REPOSITORY;
   const baseStore = bootstrap.store;
 
-  const history = useMemo(() => createBoardHistory(baseStore, { maxEntries: 100 }), [baseStore]);
+  const history = useMemo(() => createYjsBoardHistory(baseStore, { maxEntries: 100 }), [baseStore]);
   const store = history.trackedStore;
   const transientStore = useMemo(() => createBoardTransientStore(), []);
 
@@ -215,10 +285,12 @@ export function App() {
     history.getState,
   );
 
+  // In server mode, real-time Yjs WebSocket sync replaces debounced REST PUT saves.
   const persistence = useBoardPersistence({
     store: baseStore,
-    repository,
+    repository: activeRepository,
     debounceMs: 300,
+    disabled: Boolean(activeServerBoardId),
     initialStatus: bootstrap.initialStatus,
     initialError: bootstrap.initialError,
   });
@@ -265,6 +337,73 @@ export function App() {
   const dismissToast = useCallback(() => {
     setToast(null);
   }, []);
+
+  const handleVersionRestored = useCallback(
+    (_version: number, restoredFromVersion?: number) => {
+      history.clear();
+      setEditingObjectId(null);
+      showToast(
+        "info",
+        restoredFromVersion
+          ? `Board restored to version ${restoredFromVersion}.`
+          : "Board restored to an earlier version.",
+      );
+    },
+    [history, showToast],
+  );
+
+  const collaboration = useBoardCollaboration({
+    boardId: activeServerBoardId && serverBoardHydrated ? activeServerBoardId : null,
+    store: baseStore,
+    apiClient: DEFAULT_API_CLIENT,
+    transientStore,
+    selectedObjectIds,
+    onVersionRestored: handleVersionRestored,
+  });
+  const collabSnapshot = collaboration.snapshot;
+
+  // Load board metadata & authorize before opening the live Yjs WebSocket session.
+  useEffect(() => {
+    if (!activeServerBoardId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void DEFAULT_API_CLIENT.getBoardDocument(activeServerBoardId).then(
+      (doc) => {
+        if (cancelled) {
+          return;
+        }
+        baseStore.setBoardMetaLocal({
+          title: doc.meta.title,
+          updatedAt: doc.meta.updatedAt,
+        });
+        history.clear();
+        setSelectedObjectIds([]);
+        setEditingObjectId(null);
+        setServerBoardHydrated(true);
+        persistence.markSynced(baseStore.getSnapshot().version, doc.meta.updatedAt);
+        scheduleFitToContent();
+      },
+      (err: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        const message =
+          err instanceof Error ? err.message : "Failed to load board from server.";
+        persistence.setExternalStatus("error", message);
+        showToast("error", message);
+        setIsServerBoardsOpen(true);
+      },
+    );
+
+    return () => {
+      cancelled = true;
+    };
+    // Intentionally keyed strictly on activeServerBoardId (component also remounts per board).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeServerBoardId]);
 
   // Auto-dismiss transient info/success notifications.
   useEffect(() => {
@@ -994,6 +1133,7 @@ export function App() {
         isSpacePressed={isSpacePressed}
         selectedObjectIds={validSelectedIds}
         editingObjectId={editingObjectId}
+        collaborators={collabSnapshot.collaborators}
         transientStore={transientStore}
         viewportRef={viewportRef}
         onSelectedObjectIdsChange={handleSelectedObjectIdsChange}
@@ -1027,6 +1167,14 @@ export function App() {
           redoLabel={historyState.redoLabel}
           persistenceStatus={persistence.status}
           persistenceError={persistence.error}
+          storageMode={activeServerBoardId ? "server" : "local"}
+          realtimeStatus={collabSnapshot.status}
+          realtimeError={collabSnapshot.error}
+          isReadOnly={Boolean(activeServerBoardId) && !collabSnapshot.canEdit}
+          readOnlyReason={collabSnapshot.readOnlyReason}
+          collaborators={collabSnapshot.collaborators}
+          onOpenBoards={() => setIsServerBoardsOpen(true)}
+          onRetrySave={activeServerBoardId ? collaboration.reconnect : persistence.retrySave}
           onRenameBoard={handleRenameBoard}
           onUndo={handleUndo}
           onRedo={handleRedo}
@@ -1121,6 +1269,17 @@ export function App() {
       />
 
       <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={handleCloseShortcuts} />
+
+      <ServerBoardsModal
+        isOpen={isServerBoardsOpen}
+        apiClient={DEFAULT_API_CLIENT}
+        localRepository={DEFAULT_BOARD_REPOSITORY}
+        localBoardId={DEFAULT_BOARD_ID}
+        activeServerBoardId={activeServerBoardId}
+        onClose={() => setIsServerBoardsOpen(false)}
+        onOpenBoard={onOpenBoardMode}
+        onNotify={showToast}
+      />
 
       <ToastNotice
         toast={

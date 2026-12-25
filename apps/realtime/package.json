@@ -3,25 +3,38 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
-    "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js",
+    "dev": "tsc -p tsconfig.json --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src",
     "test": "vitest run --passWithNoTests",
     "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "dependencies": {
-    "@hocuspocus/server": "^4.11.0",
     "@mirro/auth": "*",
     "@mirro/crdt": "*",
     "@mirro/permissions": "*",
     "@mirro/shared": "*",
-    "dotenv": "^18.0.10",
+    "ioredis": "^5.6.1",
+    "lib0": "^0.2.121",
+    "ws": "^8.18.3",
+    "y-protocols": "^1.0.7",
     "yjs": "^13.6.33"
   },
   "devDependencies": {
-    "@mirro/config": "*"
+    "@mirro/config": "*",
+    "@types/ws": "^8.18.1"
   }
 }

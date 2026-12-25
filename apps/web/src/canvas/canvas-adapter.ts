@@ -8,6 +8,7 @@ import type {
   Rect,
   Viewport,
 } from "@mirro/canvas-engine";
+import type { CollaboratorState } from "@mirro/shared";
 import type { RefObject } from "react";
 import type { BoardTransientStore } from "./transient-store.js";
 
@@ -58,6 +59,7 @@ export interface BoardCanvasProps {
   isSpacePressed?: boolean;
   selectedObjectIds?: readonly string[];
   editingObjectId?: string | null;
+  collaborators?: readonly CollaboratorState[];
   transientStore?: BoardTransientStore;
   viewportRef?: RefObject<BoardViewportHandle | null>;
   onZoomChange?: (zoom: number) => void;
