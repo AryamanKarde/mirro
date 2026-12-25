@@ -14,9 +14,12 @@ export type {
   BoardMeta,
   BoardObject,
   BoardObjectType,
+  ConnectorAnchor,
+  ConnectorAnchorSide,
   ConnectorArrowStyle,
   ConnectorLineStyle,
   ConnectorObject,
+  ConnectorRouteType,
   FontStyle,
   FontWeight,
   FrameObject,
@@ -57,15 +60,27 @@ export type BoardChangeEvent =
  */
 export function getBoardObjectBounds(object: BoardObject): Rect {
   if (object.type === "connector") {
-    const minX = Math.min(object.start.x, object.end.x);
-    const minY = Math.min(object.start.y, object.end.y);
-    const maxX = Math.max(object.start.x, object.end.x);
-    const maxY = Math.max(object.start.y, object.end.y);
+    const startEndMinX = Math.min(object.start.x, object.end.x);
+    const startEndMinY = Math.min(object.start.y, object.end.y);
+    const startEndMaxX = Math.max(object.start.x, object.end.x);
+    const startEndMaxY = Math.max(object.start.y, object.end.y);
+    if (object.routeType && object.routeType !== "straight") {
+      const minX = Math.min(startEndMinX, object.x);
+      const minY = Math.min(startEndMinY, object.y);
+      const maxX = Math.max(startEndMaxX, object.x + object.width);
+      const maxY = Math.max(startEndMaxY, object.y + object.height);
+      return {
+        x: minX,
+        y: minY,
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+      };
+    }
     return {
-      x: minX,
-      y: minY,
-      width: Math.max(1, maxX - minX),
-      height: Math.max(1, maxY - minY),
+      x: startEndMinX,
+      y: startEndMinY,
+      width: Math.max(1, startEndMaxX - startEndMinX),
+      height: Math.max(1, startEndMaxY - startEndMinY),
     };
   }
   return {

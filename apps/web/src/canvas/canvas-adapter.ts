@@ -2,6 +2,7 @@ import type {
   BoardObject,
   BoardObjectPatch,
   BoardStore,
+  ConnectorAnchor,
   GridMode,
   Point,
   Rect,
@@ -38,6 +39,13 @@ export interface BoardViewportHandle {
   cancelInteraction?(): void;
 }
 
+export interface ConnectorConnectionPatch {
+  sourceId: string | undefined;
+  targetId: string | undefined;
+  startAnchor: ConnectorAnchor | undefined;
+  endAnchor: ConnectorAnchor | undefined;
+}
+
 /**
  * Replaceable canvas renderer contract isolating React Flow (or any future
  * Canvas 2D / WebGL backend) from the application shell and BoardStore.
@@ -60,6 +68,11 @@ export interface BoardCanvasProps {
   onUpdateObject?: (id: string, patch: BoardObjectPatch) => void;
   onMoveObjects?: (targetIds: readonly string[], delta: Point) => void;
   onResizeObject?: (id: string, rect: Rect) => void;
-  onResizeConnector?: (id: string, start: Point, end: Point) => void;
+  onResizeConnector?: (
+    id: string,
+    start: Point,
+    end: Point,
+    connectionPatch?: ConnectorConnectionPatch,
+  ) => void;
   onRequestContextMenu?: (request: ContextMenuRequest) => void;
 }

@@ -218,6 +218,22 @@ describe("object-factory", () => {
     expect(conn.sourceId).toBe("rect-a");
     expect(conn.targetId).toBe("rect-b");
     expect(conn.parentId).toBe("frame-1");
+    expect(conn.startAnchor?.mode).toBe("auto");
+    expect(conn.endAnchor?.mode).toBe("auto");
+    // Endpoints are snapped onto exact boundaries rather than raw click centers
+    expect(conn.start).toEqual({ x: 220, y: 140 });
+    expect(conn.end).toEqual({ x: 340, y: 140 });
+
+    // Single-ended connector attaches source while keeping target free-floating
+    const singleEnded = createBoardObjectForTool(
+      "connector",
+      { start: { x: 160, y: 140 }, end: { x: 160, y: 260 } },
+      { ...makeContext([frame, rectA, rectB]), idGenerator: () => "conn-single" },
+    ) as ConnectorObject;
+    expect(singleEnded.sourceId).toBe("rect-a");
+    expect(singleEnded.targetId).toBeUndefined();
+    expect(singleEnded.start).toEqual({ x: 160, y: 180 });
+    expect(singleEnded.end).toEqual({ x: 160, y: 260 });
 
     const children = getFrameChildObjects("frame-1", [frame, rectA, rectB, conn]);
     expect(children).toHaveLength(3);

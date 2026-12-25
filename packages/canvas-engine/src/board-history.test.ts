@@ -138,6 +138,68 @@ describe("BoardHistory", () => {
     expect((baseStore.getObjectById("conn-1") as ConnectorObject).end).toEqual({ x: 180, y: 90 });
   });
 
+  it("undoes and redoes connector anchor attachment, reconnection, and detachment", () => {
+    const r1 = createRectangle({ id: "r1", x: 0, y: 0, width: 100, height: 80 }, ctx);
+    const r2 = createRectangle({ id: "r2", x: 200, y: 0, width: 100, height: 80 }, ctx);
+    const conn = createConnector(
+      {
+        id: "conn-1",
+        start: { x: 100, y: 40 },
+        end: { x: 200, y: 40 },
+        sourceId: "r1",
+        startAnchor: { mode: "fixed", rx: 1, ry: 0.5, side: "right" },
+      },
+      ctx,
+    );
+    const baseStore = createInMemoryBoardStore({ initialObjects: [r1, r2, conn] });
+    const history = createBoardHistory(baseStore);
+
+    // Attach target endpoint with fixed anchor
+    history.transaction("Reconnect connector", () => {
+      history.trackedStore.updateObject("conn-1", {
+        targetId: "r2",
+        endAnchor: { mode: "fixed", rx: 0, ry: 0.5, side: "left" },
+      });
+    });
+
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).targetId).toBe("r2");
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).endAnchor).toEqual({
+      mode: "fixed",
+      rx: 0,
+      ry: 0.5,
+      side: "left",
+    });
+
+    // Change only anchor mode (same coords!) -> must still record undo entry
+    history.transaction("Update anchor mode", () => {
+      history.trackedStore.updateObject("conn-1", {
+        endAnchor: { mode: "auto", rx: 0, ry: 0.5, side: "left" },
+      });
+    });
+    expect(history.getState().undoCount).toBe(2);
+
+    // Detach source endpoint
+    history.transaction("Detach connector", () => {
+      history.trackedStore.updateObject("conn-1", {
+        sourceId: undefined,
+        startAnchor: undefined,
+      });
+    });
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).sourceId).toBeUndefined();
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).startAnchor).toBeUndefined();
+
+    history.undo();
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).sourceId).toBe("r1");
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).endAnchor?.mode).toBe("auto");
+
+    history.undo();
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).endAnchor?.mode).toBe("fixed");
+
+    history.undo();
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).targetId).toBeUndefined();
+    expect((baseStore.getObjectById("conn-1") as ConnectorObject).endAnchor).toBeUndefined();
+  });
+
   it("handles multi-object operations as single atomic history entries", () => {
     const r1 = createRectangle({ id: "r1", x: 0, y: 0, zIndex: 0 }, ctx);
     const r2 = createRectangle({ id: "r2", x: 100, y: 80, zIndex: 1 }, ctx);

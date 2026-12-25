@@ -4,6 +4,8 @@ export * from "./grid.js";
 export * from "./types.js";
 export * from "./object-defaults.js";
 export * from "./object-factory.js";
+export * from "./connector-geometry.js";
+export * from "./connector-routing.js";
 export * from "./object-interactions.js";
 export * from "./object-layout.js";
 export * from "./snapping.js";

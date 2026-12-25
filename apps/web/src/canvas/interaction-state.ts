@@ -1,6 +1,8 @@
 import { DUPLICATE_OFFSET } from "@mirro/canvas-engine";
 import type {
+  AttachmentTarget,
   BoardObject,
+  ConnectorAnchor,
   ConnectorEndpointHandle,
   MarqueeMode,
   Point,
@@ -52,6 +54,15 @@ export interface ConnectorResizePreviewState {
   readonly initialEnd: Point;
   readonly currentStart: Point;
   readonly currentEnd: Point;
+  readonly initialSourceId?: string;
+  readonly initialTargetId?: string;
+  readonly initialStartAnchor?: ConnectorAnchor;
+  readonly initialEndAnchor?: ConnectorAnchor;
+  readonly currentSourceId?: string;
+  readonly currentTargetId?: string;
+  readonly currentStartAnchor?: ConnectorAnchor;
+  readonly currentEndAnchor?: ConnectorAnchor;
+  readonly snapTarget?: AttachmentTarget | null;
 }
 
 export type ResizePreviewState = BoxResizePreviewState | ConnectorResizePreviewState;
@@ -89,6 +100,8 @@ function deepCloneObject(object: BoardObject): BoardObject {
       ...object,
       start: { ...object.start },
       end: { ...object.end },
+      ...(object.startAnchor ? { startAnchor: { ...object.startAnchor } } : {}),
+      ...(object.endAnchor ? { endAnchor: { ...object.endAnchor } } : {}),
     };
   }
   return { ...object };

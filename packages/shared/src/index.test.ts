@@ -160,6 +160,34 @@ describe("@mirro/shared", () => {
       fontStyle: "italic",
       align: "center",
     });
+
+    // Optional connector anchor and route metadata remain backward-compatible
+    expect(
+      BoardObjectSchema.parse({
+        ...samples[4],
+        startAnchor: { mode: "fixed", rx: 1, ry: 0.5, side: "right" },
+        endAnchor: { mode: "auto", rx: 0, ry: 0.5, side: "left" },
+        routeType: "orthogonal",
+      }),
+    ).toMatchObject({
+      startAnchor: { mode: "fixed", rx: 1, ry: 0.5, side: "right" },
+      endAnchor: { mode: "auto", rx: 0, ry: 0.5, side: "left" },
+      routeType: "orthogonal",
+    });
+
+    expect(
+      BoardObjectSchema.safeParse({
+        ...samples[4],
+        startAnchor: { mode: "fixed", rx: 1.5, ry: 0.5 },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      BoardObjectSchema.safeParse({
+        ...samples[4],
+        routeType: "zigzag",
+      }).success,
+    ).toBe(false);
   });
 
   it("rejects invalid board objects", () => {

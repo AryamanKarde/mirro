@@ -1,5 +1,11 @@
 import type { BoardObjectUpdateEntry, BoardStore, BoardStoreListener } from "./board-store.js";
-import type { BoardMeta, BoardObject, BoardObjectPatch, BoardSnapshot } from "./types.js";
+import type {
+  BoardMeta,
+  BoardObject,
+  BoardObjectPatch,
+  BoardSnapshot,
+  ConnectorAnchor,
+} from "./types.js";
 
 export interface BoardObjectChange {
   readonly id: string;
@@ -50,9 +56,24 @@ function cloneBoardObject<T extends BoardObject>(object: T): T {
       ...object,
       start: { ...object.start },
       end: { ...object.end },
+      ...(object.startAnchor ? { startAnchor: { ...object.startAnchor } } : {}),
+      ...(object.endAnchor ? { endAnchor: { ...object.endAnchor } } : {}),
     };
   }
   return { ...object };
+}
+
+function areAnchorsEqual(
+  a: ConnectorAnchor | undefined,
+  b: ConnectorAnchor | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return a.mode === b.mode && a.rx === b.rx && a.ry === b.ry && a.side === b.side;
 }
 
 function areObjectsEqualIgnoringTimestamp(a: BoardObject, b: BoardObject): boolean {
@@ -64,7 +85,9 @@ function areObjectsEqualIgnoringTimestamp(a: BoardObject, b: BoardObject): boole
       a.start.x !== b.start.x ||
       a.start.y !== b.start.y ||
       a.end.x !== b.end.x ||
-      a.end.y !== b.end.y
+      a.end.y !== b.end.y ||
+      !areAnchorsEqual(a.startAnchor, b.startAnchor) ||
+      !areAnchorsEqual(a.endAnchor, b.endAnchor)
     ) {
       return false;
     }
@@ -75,7 +98,13 @@ function areObjectsEqualIgnoringTimestamp(a: BoardObject, b: BoardObject): boole
   const keys = new Set([...Object.keys(recordA), ...Object.keys(recordB)]);
 
   for (const key of keys) {
-    if (key === "updatedAt" || key === "start" || key === "end") {
+    if (
+      key === "updatedAt" ||
+      key === "start" ||
+      key === "end" ||
+      key === "startAnchor" ||
+      key === "endAnchor"
+    ) {
       continue;
     }
     const valA = recordA[key];
@@ -187,6 +216,12 @@ function objectToFullPatch(target: BoardObject, previous: BoardObject): BoardObj
   if (target.type === "connector") {
     patch["start"] = { ...target.start };
     patch["end"] = { ...target.end };
+    if (target.startAnchor) {
+      patch["startAnchor"] = { ...target.startAnchor };
+    }
+    if (target.endAnchor) {
+      patch["endAnchor"] = { ...target.endAnchor };
+    }
   }
 
   return patch as BoardObjectPatch;

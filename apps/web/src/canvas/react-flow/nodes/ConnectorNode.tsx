@@ -43,12 +43,18 @@ function ArrowMarkerDef({
 }
 
 function ConnectorNodeComponent({ data }: NodeProps<Node<ConnectorNodeData, "connector">>) {
-  const { object, startLocal, endLocal, width, height } = data;
-  const { selectedObjectIds, activeDragObjectIds, isSelectMode, onObjectPointerDown, onObjectContextMenu } =
-    useBoardInteraction();
+  const { object, pathLocal, width, height, isSourceAttached, isTargetAttached } = data;
+  const {
+    selectedObjectIds,
+    activeDragObjectIds,
+    isSelectMode,
+    onObjectPointerDown,
+    onObjectContextMenu,
+  } = useBoardInteraction();
   const isSelected = selectedObjectIds.has(object.id);
   const isDragging = activeDragObjectIds.has(object.id);
   const isLocked = Boolean(object.locked);
+  const isFullyAnchored = isSourceAttached && isTargetAttached;
   const startMarkerId = `arrow-start-${object.id}`;
   const endMarkerId = `arrow-end-${object.id}`;
 
@@ -66,42 +72,43 @@ function ConnectorNodeComponent({ data }: NodeProps<Node<ConnectorNodeData, "con
         <ArrowMarkerDef id={endMarkerId} style={object.endArrow} color={object.strokeColor} />
       </defs>
       {isSelected && (
-        <line
-          x1={startLocal.x}
-          y1={startLocal.y}
-          x2={endLocal.x}
-          y2={endLocal.y}
+        <path
+          d={pathLocal}
+          fill="none"
           stroke={isLocked ? "rgba(100, 116, 139, 0.28)" : "rgba(59, 91, 253, 0.28)"}
           strokeWidth={object.strokeWidth + 8}
           strokeLinecap="round"
+          strokeLinejoin="round"
           pointerEvents="none"
         />
       )}
-      <line
-        x1={startLocal.x}
-        y1={startLocal.y}
-        x2={endLocal.x}
-        y2={endLocal.y}
+      <path
+        d={pathLocal}
+        fill="none"
         stroke={object.strokeColor}
         strokeWidth={object.strokeWidth}
         strokeLinecap="round"
+        strokeLinejoin="round"
         strokeDasharray={object.lineStyle === "dashed" ? "6 6" : undefined}
         markerStart={object.startArrow !== "none" ? `url(#${startMarkerId})` : undefined}
         markerEnd={object.endArrow !== "none" ? `url(#${endMarkerId})` : undefined}
         pointerEvents="none"
       />
       {isSelectMode && (
-        <line
-          x1={startLocal.x}
-          y1={startLocal.y}
-          x2={endLocal.x}
-          y2={endLocal.y}
+        <path
+          d={pathLocal}
+          fill="none"
           stroke="transparent"
           strokeWidth={16}
           strokeLinecap="round"
+          strokeLinejoin="round"
           style={{
             pointerEvents: "stroke",
-            cursor: isDragging ? "grabbing" : isLocked ? "default" : "grab",
+            cursor: isDragging
+              ? "grabbing"
+              : isLocked || isFullyAnchored
+                ? "pointer"
+                : "grab",
           }}
           onPointerDown={(event) => {
             onObjectPointerDown(object.id, event);

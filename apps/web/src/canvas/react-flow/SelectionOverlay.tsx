@@ -1,16 +1,20 @@
 import {
+  buildObjectsByIdMap,
   getBoardObjectBounds,
+  getCardinalAttachmentPoints,
+  getObjectRotationRadians,
   getRectBounds,
-  isAnchoredConnector,
   normalizeDragRect,
+  resolveConnectorEndpoints,
   worldRectToScreen,
   worldToScreen,
 } from "@mirro/canvas-engine";
 import type {
+  AttachmentTarget,
   BoardObject,
+  CardinalAttachmentPoint,
   ConnectorEndpointHandle,
   Point,
-  Rect,
   ResizeHandle,
   SnapGuide,
   Viewport,
@@ -34,6 +38,11 @@ const BOX_HANDLES: readonly { handle: ResizeHandle; xRatio: number; yRatio: numb
   { handle: "w", xRatio: 0, yRatio: 0.5 },
 ];
 
+export interface HoveredAttachmentFeedback {
+  readonly target: AttachmentTarget;
+  readonly allPorts: readonly CardinalAttachmentPoint[];
+}
+
 export interface SelectionOverlayProps {
   objects: readonly BoardObject[];
   selectedObjectIds: readonly string[];
@@ -44,6 +53,8 @@ export interface SelectionOverlayProps {
   resizePreview: ResizePreviewState | null;
   marqueePreview: MarqueePreviewState | null;
   snapGuides?: readonly SnapGuide[];
+  hoveredAttachment?: HoveredAttachmentFeedback | null;
+  attachPulse?: { readonly id: number; readonly point: Point } | null;
   onStartBoxResize: (objectId: string, handle: ResizeHandle, event: ReactPointerEvent) => void;
   onStartConnectorResize: (
     objectId: string,
@@ -52,50 +63,89 @@ export interface SelectionOverlayProps {
   ) => void;
 }
 
-function getPreviewWorldBounds(
-  object: BoardObject,
-  dragPreview: DragPreviewState | null,
-  resizePreview: ResizePreviewState | null,
-): Rect {
-  if (resizePreview?.kind === "box" && resizePreview.objectId === object.id) {
-    return resizePreview.currentRect;
+function TargetOutline({ target, viewport }: { target: AttachmentTarget; viewport: Viewport }) {
+  const object = target.object;
+  const screenRect = worldRectToScreen(
+    { x: object.x, y: object.y, width: object.width, height: object.height },
+    viewport,
+  );
+  const pad = 2;
+  const left = screenRect.x - pad;
+  const top = screenRect.y - pad;
+  const width = Math.max(2, screenRect.width + pad * 2);
+  const height = Math.max(2, screenRect.height + pad * 2);
+
+  if (object.type === "shape" && object.shapeKind === "ellipse") {
+    return (
+      <svg
+        className="connector-snap-target-svg"
+        style={{ left, top, width, height }}
+        viewBox={`0 0 ${width} ${height}`}
+        aria-hidden="true"
+      >
+        <ellipse
+          cx={width / 2}
+          cy={height / 2}
+          rx={Math.max(1, width / 2 - 1)}
+          ry={Math.max(1, height / 2 - 1)}
+          fill="none"
+          stroke="#3b5bfd"
+          strokeWidth={2}
+          strokeDasharray={target.isInside ? undefined : "4 3"}
+        />
+      </svg>
+    );
   }
-  if (
-    resizePreview?.kind === "connector" &&
-    resizePreview.objectId === object.id &&
-    object.type === "connector"
-  ) {
-    const minX = Math.min(resizePreview.currentStart.x, resizePreview.currentEnd.x);
-    const minY = Math.min(resizePreview.currentStart.y, resizePreview.currentEnd.y);
-    const maxX = Math.max(resizePreview.currentStart.x, resizePreview.currentEnd.x);
-    const maxY = Math.max(resizePreview.currentStart.y, resizePreview.currentEnd.y);
-    return {
-      x: minX,
-      y: minY,
-      width: Math.max(1, maxX - minX),
-      height: Math.max(1, maxY - minY),
-    };
+
+  if (object.type === "shape" && object.shapeKind === "diamond") {
+    return (
+      <svg
+        className="connector-snap-target-svg"
+        style={{ left, top, width, height }}
+        viewBox={`0 0 ${width} ${height}`}
+        aria-hidden="true"
+      >
+        <polygon
+          points={`${width / 2},1 ${width - 1},${height / 2} ${width / 2},${height - 1} 1,${height / 2}`}
+          fill="none"
+          stroke="#3b5bfd"
+          strokeWidth={2}
+          strokeLinejoin="round"
+          strokeDasharray={target.isInside ? undefined : "4 3"}
+        />
+      </svg>
+    );
   }
-  const base = getBoardObjectBounds(object);
-  if (
-    dragPreview?.hasMoved &&
-    !object.locked &&
-    dragPreview.objectIds.includes(object.id)
-  ) {
-    return {
-      x: base.x + dragPreview.delta.x,
-      y: base.y + dragPreview.delta.y,
-      width: base.width,
-      height: base.height,
-    };
-  }
-  return base;
+
+  const rotationDeg = (getObjectRotationRadians(object) * 180) / Math.PI;
+  const borderRadius =
+    object.type === "shape" && object.shapeKind === "rounded_rectangle"
+      ? Math.min(12, object.width / 2, object.height / 2) * viewport.zoom + pad
+      : 3;
+
+  return (
+    <div
+      className={`connector-snap-target ${target.isInside ? "is-inside" : "is-edge"}`}
+      style={{
+        left,
+        top,
+        width,
+        height,
+        borderRadius,
+        transform: Math.abs(rotationDeg) > 0.01 ? `rotate(${rotationDeg}deg)` : undefined,
+      }}
+    />
+  );
 }
 
 /**
  * Zoom-independent screen-space overlay rendering selection borders, multi-selection
- * group bounding boxes, 8-direction resize handles, free-floating connector endpoint
- * handles, lock badges, and active marquee selection rectangles.
+ * group bounding boxes, 8-direction resize handles, draggable connector endpoint
+ * handles (for both attached and detached connectors), attachment port/snap
+ * indicators, lock badges, and active marquee selection rectangles.
+ *
+ * Expects `objects` to already reflect transient drag/resize previews
+ * (via `applyTransientPreviews`) so deltas are never applied twice.
  */
 export function SelectionOverlay({
   objects,
@@ -107,6 +157,8 @@ export function SelectionOverlay({
   resizePreview,
   marqueePreview,
   snapGuides = [],
+  hoveredAttachment = null,
+  attachPulse = null,
   onStartBoxResize,
   onStartConnectorResize,
 }: SelectionOverlayProps) {
@@ -118,7 +170,7 @@ export function SelectionOverlay({
 
   const selectedWorldRects = selectedObjects.map((object) => ({
     object,
-    worldRect: getPreviewWorldBounds(object, dragPreview, resizePreview),
+    worldRect: getBoardObjectBounds(object),
   }));
 
   const groupWorldBounds =
@@ -127,9 +179,6 @@ export function SelectionOverlay({
       : null;
 
   const singleConnector = singleObject?.type === "connector" ? singleObject : null;
-  const singleIsAnchoredConnector: boolean = singleConnector
-    ? isAnchoredConnector(singleConnector, objects)
-    : false;
 
   const showBoxHandles =
     isSelectMode &&
@@ -139,45 +188,52 @@ export function SelectionOverlay({
     editingObjectId !== singleObject.id &&
     !isDragging;
 
+  // All unlocked single-selected connectors expose draggable endpoint handles
+  // so users can disconnect, reposition, and reconnect either endpoint.
   const showConnectorHandles =
-    isSelectMode &&
-    singleConnector !== null &&
-    !singleIsAnchoredConnector &&
-    !singleConnector.locked &&
-    !isDragging;
+    isSelectMode && singleConnector !== null && !singleConnector.locked && !isDragging;
 
   const singleScreenRect =
     selectedWorldRects.length === 1 && selectedWorldRects[0]
       ? worldRectToScreen(selectedWorldRects[0].worldRect, viewport)
       : null;
 
-  const connectorEndpointsScreen: { start: Point; end: Point } | null = (() => {
-    if (!singleObject || singleObject.type !== "connector") {
+  const objectsById = singleConnector ? buildObjectsByIdMap(objects) : null;
+  const resolvedSingleConnector =
+    singleConnector && objectsById
+      ? resolveConnectorEndpoints(singleConnector, objectsById)
+      : null;
+
+  const connectorEndpointsScreen: {
+    start: Point;
+    end: Point;
+    sourceAttached: boolean;
+    targetAttached: boolean;
+  } | null = (() => {
+    if (!singleConnector || !resolvedSingleConnector) {
       return null;
     }
-    let start = singleObject.start;
-    let end = singleObject.end;
-    if (resizePreview?.kind === "connector" && resizePreview.objectId === singleObject.id) {
-      start = resizePreview.currentStart;
-      end = resizePreview.currentEnd;
-    } else if (
-      dragPreview?.hasMoved &&
-      !singleObject.locked &&
-      dragPreview.objectIds.includes(singleObject.id)
-    ) {
-      start = {
-        x: start.x + dragPreview.delta.x,
-        y: start.y + dragPreview.delta.y,
-      };
-      end = {
-        x: end.x + dragPreview.delta.x,
-        y: end.y + dragPreview.delta.y,
-      };
-    }
+    const start = resolvedSingleConnector.start;
+    const end = resolvedSingleConnector.end;
+    const sourceAttached = resolvedSingleConnector.sourceResolved;
+    const targetAttached = resolvedSingleConnector.targetResolved;
+
     return {
       start: worldToScreen(start, viewport),
       end: worldToScreen(end, viewport),
+      sourceAttached,
+      targetAttached,
     };
+  })();
+
+  const activeSnapFeedback: HoveredAttachmentFeedback | null = (() => {
+    if (resizePreview?.kind === "connector" && resizePreview.snapTarget) {
+      return {
+        target: resizePreview.snapTarget,
+        allPorts: getCardinalAttachmentPoints(resizePreview.snapTarget.object),
+      };
+    }
+    return hoveredAttachment;
   })();
 
   const marqueeScreenRect =
@@ -188,7 +244,13 @@ export function SelectionOverlay({
         )
       : null;
 
-  if (selectedObjects.length === 0 && !marqueeScreenRect && snapGuides.length === 0) {
+  if (
+    selectedObjects.length === 0 &&
+    !marqueeScreenRect &&
+    snapGuides.length === 0 &&
+    !activeSnapFeedback &&
+    !attachPulse
+  ) {
     return null;
   }
 
@@ -227,6 +289,45 @@ export function SelectionOverlay({
           </div>
         );
       })}
+
+      {/* Attachment target highlight, cardinal port dots, and snapped boundary point */}
+      {activeSnapFeedback && (() => {
+        const snapScreen = worldToScreen(activeSnapFeedback.target.point, viewport);
+        return (
+          <>
+            <TargetOutline target={activeSnapFeedback.target} viewport={viewport} />
+            {activeSnapFeedback.allPorts.map((port) => {
+              const portScreen = worldToScreen(port.point, viewport);
+              const isActivePort =
+                activeSnapFeedback.target.isCardinalSnap &&
+                port.side === activeSnapFeedback.target.side;
+              return (
+                <div
+                  key={`${activeSnapFeedback.target.objectId}-${port.side}`}
+                  className={`connector-port-dot ${isActivePort ? "is-active" : ""}`}
+                  style={{ left: portScreen.x, top: portScreen.y }}
+                />
+              );
+            })}
+            <div
+              className={`connector-snap-indicator ${activeSnapFeedback.target.isCardinalSnap ? "is-cardinal" : ""}`}
+              style={{ left: snapScreen.x, top: snapScreen.y }}
+            />
+          </>
+        );
+      })()}
+
+      {/* Brief visual confirmation pulse upon attaching a connector endpoint */}
+      {attachPulse && (() => {
+        const pulseScreen = worldToScreen(attachPulse.point, viewport);
+        return (
+          <div
+            key={attachPulse.id}
+            className="connector-attach-pulse"
+            style={{ left: pulseScreen.x, top: pulseScreen.y }}
+          />
+        );
+      })()}
 
       {/* Individual selected object outlines */}
       {selectedWorldRects.map(({ object, worldRect }) => {
@@ -302,15 +403,19 @@ export function SelectionOverlay({
         </div>
       )}
 
-      {/* Endpoint handles for single unlocked free-floating connector */}
+      {/* Draggable endpoint handles for any single unlocked connector */}
       {showConnectorHandles && singleConnector && connectorEndpointsScreen && (
         <>
           {(["start", "end"] as const).map((endpoint) => {
             const point = connectorEndpointsScreen[endpoint];
+            const isAttached =
+              endpoint === "start"
+                ? connectorEndpointsScreen.sourceAttached
+                : connectorEndpointsScreen.targetAttached;
             return (
               <div
                 key={endpoint}
-                className="connector-handle"
+                className={`connector-handle ${isAttached ? "is-attached" : "is-detached"}`}
                 style={{ left: point.x, top: point.y }}
                 onPointerDown={(event) => {
                   event.stopPropagation();

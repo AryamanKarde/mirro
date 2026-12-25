@@ -18,6 +18,7 @@ import type {
   BoardObjectPatch,
   ConnectorArrowStyle,
   ConnectorLineStyle,
+  ConnectorRouteType,
   DistributeAxis,
   Rect,
   SelectionLockState,
@@ -91,6 +92,12 @@ const ARROW_OPTIONS: readonly { value: ConnectorArrowStyle; label: string }[] = 
 const LINE_OPTIONS: readonly { value: ConnectorLineStyle; label: string }[] = [
   { value: "solid", label: "Solid" },
   { value: "dashed", label: "Dashed" },
+];
+
+const ROUTE_OPTIONS: readonly { value: ConnectorRouteType; label: string }[] = [
+  { value: "straight", label: "Straight" },
+  { value: "orthogonal", label: "Elbow" },
+  { value: "curved", label: "Curved" },
 ];
 
 const TOOLBAR_TOP_SAFE = 68;
@@ -832,6 +839,25 @@ function ObjectToolbarComponent({
                 {option.value === "solid" ? <LineSolidIcon /> : <LineDashedIcon />}
               </TooltipButton>
             ))}
+          </div>
+          <span className="toolbar-divider" aria-hidden="true" />
+          <div className="style-group is-tight" role="group" aria-label="Connector routing">
+            {ROUTE_OPTIONS.map((option) => {
+              const active = (object.routeType ?? "straight") === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  disabled={singleLocked}
+                  className={`ctx-chip-btn ${active ? "is-active" : ""}`}
+                  aria-pressed={active}
+                  title={`${option.label} connector`}
+                  onClick={() => onUpdate(object.id, { routeType: option.value })}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
           </div>
           <span className="toolbar-divider" aria-hidden="true" />
           <ArrowStylePopover

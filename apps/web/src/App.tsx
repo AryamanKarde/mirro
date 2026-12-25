@@ -1,13 +1,16 @@
 import {
   DUPLICATE_OFFSET,
+  buildObjectsByIdMap,
   cloneObjectsForPaste,
   computeAlignUpdates,
   computeBringForwardUpdates,
   computeBringToFrontUpdates,
-  computeConnectorBounds,
+  computeDetachedConnectorUpdatesForDeletedIds,
   computeDistributeUpdates,
   computeLockUpdates,
   computeMoveUpdates,
+  computeObjectChangeConnectorUpdates,
+  computeResizeObjectUpdates,
   computeSendBackwardUpdates,
   computeSendToBackUpdates,
   createBoardHistory,
@@ -16,8 +19,11 @@ import {
   filterExistingIds,
   getBoardObjectBounds,
   getDeletableObjectIds,
+  getObjectRectOrUndefined,
   getRectBounds,
   getSelectionLockState,
+  resolveConnectorEndpoints,
+  routeConnector,
   worldToScreen,
 } from "@mirro/canvas-engine";
 import type {
@@ -31,7 +37,12 @@ import type {
   Rect,
 } from "@mirro/canvas-engine";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { BoardViewportHandle, ContextMenuRequest, ToolMode } from "./canvas/canvas-adapter.js";
+import type {
+  BoardViewportHandle,
+  ConnectorConnectionPatch,
+  ContextMenuRequest,
+  ToolMode,
+} from "./canvas/canvas-adapter.js";
 import type { BoardClipboardState } from "./canvas/interaction-state.js";
 import { cloneForClipboard, getPasteOffset } from "./canvas/interaction-state.js";
 import type { ShortcutAction } from "./canvas/interactions.js";
@@ -412,7 +423,38 @@ export function App() {
       history.transaction(
         meta.label,
         () => {
-          store.updateObject(id, { ...patch, updatedAt: new Date().toISOString() });
+          const allObjects = store.getObjects();
+          const now = new Date().toISOString();
+          const nextPatch: BoardObjectPatch = { ...patch, updatedAt: now };
+          if (target.type === "connector" && "routeType" in patch) {
+            const objectsById = buildObjectsByIdMap(allObjects);
+            const draft = { ...target, ...nextPatch };
+            const resolved = resolveConnectorEndpoints(draft, objectsById);
+            const routed = routeConnector(resolved, {
+              routeType: draft.routeType ?? "straight",
+              sourceBounds: getObjectRectOrUndefined(resolved.sourceObject),
+              targetBounds: getObjectRectOrUndefined(resolved.targetObject),
+            });
+            store.updateObject(id, {
+              ...nextPatch,
+              start: resolved.start,
+              end: resolved.end,
+              x: routed.bounds.x,
+              y: routed.bounds.y,
+              width: routed.bounds.width,
+              height: routed.bounds.height,
+            });
+            return;
+          }
+          const connectorUpdates =
+            target.type !== "connector"
+              ? computeObjectChangeConnectorUpdates(allObjects, id, nextPatch, now)
+              : [];
+          if (connectorUpdates.length > 0) {
+            store.updateObjects([{ id, patch: nextPatch }, ...connectorUpdates]);
+          } else {
+            store.updateObject(id, nextPatch);
+          }
         },
         meta.coalesceKey ? { coalesceKey: `${id}:${meta.coalesceKey}` } : undefined,
       );
@@ -438,39 +480,81 @@ export function App() {
 
   const handleResizeObject = useCallback(
     (id: string, rect: Rect) => {
-      const target = store.getObjectById(id);
-      if (!target || target.type === "connector" || target.locked) {
+      const updates = computeResizeObjectUpdates(
+        store.getObjects(),
+        id,
+        rect,
+        new Date().toISOString(),
+      );
+      if (updates.length === 0) {
         return;
       }
       history.transaction("Resize object", () => {
-        store.updateObject(id, {
-          x: rect.x,
-          y: rect.y,
-          width: rect.width,
-          height: rect.height,
-          updatedAt: new Date().toISOString(),
-        });
+        store.updateObjects(updates);
       });
     },
     [history, store],
   );
 
   const handleResizeConnector = useCallback(
-    (id: string, start: Point, end: Point) => {
-      const target = store.getObjectById(id);
+    (id: string, start: Point, end: Point, connectionPatch?: ConnectorConnectionPatch) => {
+      const allObjects = store.getObjects();
+      const target = allObjects.find((object) => object.id === id);
       if (!target || target.type !== "connector" || target.locked) {
         return;
       }
-      const bounds = computeConnectorBounds(start, end);
-      history.transaction("Resize connector", () => {
+      const now = new Date().toISOString();
+      const draft = {
+        ...target,
+        start,
+        end,
+        ...(connectionPatch
+          ? {
+              sourceId: connectionPatch.sourceId,
+              targetId: connectionPatch.targetId,
+              startAnchor: connectionPatch.startAnchor,
+              endAnchor: connectionPatch.endAnchor,
+            }
+          : {}),
+      };
+      if (connectionPatch) {
+        if (connectionPatch.sourceId === undefined) delete draft.sourceId;
+        if (connectionPatch.targetId === undefined) delete draft.targetId;
+        if (connectionPatch.startAnchor === undefined) delete draft.startAnchor;
+        if (connectionPatch.endAnchor === undefined) delete draft.endAnchor;
+      }
+      const objectsById = buildObjectsByIdMap(allObjects);
+      const resolved = resolveConnectorEndpoints(draft, objectsById);
+      const routed = routeConnector(resolved, {
+        routeType: draft.routeType ?? "straight",
+        sourceBounds: getObjectRectOrUndefined(resolved.sourceObject),
+        targetBounds: getObjectRectOrUndefined(resolved.targetObject),
+      });
+
+      const label =
+        connectionPatch &&
+        (connectionPatch.sourceId !== target.sourceId ||
+          connectionPatch.targetId !== target.targetId)
+          ? "Reconnect connector"
+          : "Resize connector";
+
+      history.transaction(label, () => {
         store.updateObject(id, {
-          start,
-          end,
-          x: bounds.x,
-          y: bounds.y,
-          width: bounds.width,
-          height: bounds.height,
-          updatedAt: new Date().toISOString(),
+          start: resolved.start,
+          end: resolved.end,
+          x: routed.bounds.x,
+          y: routed.bounds.y,
+          width: routed.bounds.width,
+          height: routed.bounds.height,
+          ...(connectionPatch
+            ? {
+                sourceId: connectionPatch.sourceId,
+                targetId: connectionPatch.targetId,
+                startAnchor: connectionPatch.startAnchor,
+                endAnchor: connectionPatch.endAnchor,
+              }
+            : {}),
+          updatedAt: now,
         });
       });
     },
@@ -481,11 +565,20 @@ export function App() {
     if (validSelectedIds.length === 0) {
       return;
     }
-    const deletableIds = getDeletableObjectIds(store.getObjects(), validSelectedIds);
+    const allObjects = store.getObjects();
+    const deletableIds = getDeletableObjectIds(allObjects, validSelectedIds);
     if (deletableIds.length === 0) {
       return;
     }
+    const detachUpdates = computeDetachedConnectorUpdatesForDeletedIds(
+      allObjects,
+      deletableIds,
+      new Date().toISOString(),
+    );
     history.transaction(deletableIds.length === 1 ? "Delete object" : "Delete objects", () => {
+      if (detachUpdates.length > 0) {
+        store.updateObjects(detachUpdates);
+      }
       store.deleteObjects(deletableIds);
     });
     const deletedSet = new Set(deletableIds);

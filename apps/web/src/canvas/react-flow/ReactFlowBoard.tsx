@@ -6,6 +6,7 @@ import {
   MAX_ZOOM,
   MIN_CONNECTOR_LENGTH,
   MIN_ZOOM,
+  buildObjectsByIdMap,
   collectSnapCandidates,
   computeGridMetrics,
   computeResizedConnectorEndpoints,
@@ -13,8 +14,11 @@ import {
   computeSnapForMove,
   computeSnapForResize,
   createBoardObjectForTool,
+  findBestAttachmentTarget,
   fitBoundsInViewport,
   getBoardObjectBounds,
+  getCardinalAttachmentPoints,
+  getConnectorSnapThresholds,
   getMinObjectSize,
   getObjectsInRect,
   getRectBounds,
@@ -23,6 +27,8 @@ import {
   normalizeDragRect,
   offsetPointByOrigin,
   resetViewport as resetEngineViewport,
+  resolveAnchorFromTarget,
+  resolveConnectorEndpoints,
   resolveMarqueeSelection,
   screenToWorld,
   toggleSelectionId,
@@ -33,6 +39,7 @@ import {
 } from "@mirro/canvas-engine";
 import type {
   BoardObjectPatch,
+  ConnectorAnchor,
   ConnectorEndpointHandle,
   Point,
   ResizeHandle,
@@ -76,8 +83,10 @@ import { BoardInteractionContext } from "./BoardInteractionContext.js";
 import { mapBoardObjectsToFlow } from "./mappers.js";
 import { MIRRO_NODE_TYPES } from "./nodes/node-types.js";
 import { SelectionOverlay } from "./SelectionOverlay.js";
+import type { HoveredAttachmentFeedback } from "./SelectionOverlay.js";
 
 const ANIMATION_DURATION_MS = 220;
+const ATTACH_PULSE_DURATION_MS = 480;
 const EMPTY_SELECTION: readonly string[] = [];
 
 interface DragCreationState {
@@ -85,6 +94,16 @@ interface DragCreationState {
   startWorld: Point;
   currentWorld: Point;
   viewport: Viewport;
+  sourceId?: string;
+  targetId?: string;
+  startAnchor?: ConnectorAnchor;
+  endAnchor?: ConnectorAnchor;
+}
+
+function anchorsEqual(a: ConnectorAnchor | undefined, b: ConnectorAnchor | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.mode === b.mode && a.rx === b.rx && a.ry === b.ry && a.side === b.side;
 }
 
 function getAnimationDuration(): number {
@@ -133,6 +152,25 @@ function ReactFlowBoardInner({
   const [resizePreview, setResizePreview] = useState<ResizePreviewState | null>(null);
   const [marqueePreview, setMarqueePreview] = useState<MarqueePreviewState | null>(null);
   const [snapGuides, setSnapGuides] = useState<readonly SnapGuide[]>([]);
+  const [hoveredAttachment, setHoveredAttachment] = useState<HoveredAttachmentFeedback | null>(
+    null,
+  );
+  const [attachPulse, setAttachPulse] = useState<{ id: number; point: Point } | null>(null);
+  const attachPulseIdRef = useRef(0);
+  const attachPulseTimerRef = useRef<number | null>(null);
+
+  const triggerAttachPulse = useCallback((point: Point) => {
+    attachPulseIdRef.current += 1;
+    const id = attachPulseIdRef.current;
+    setAttachPulse({ id, point: { x: point.x, y: point.y } });
+    if (attachPulseTimerRef.current !== null) {
+      window.clearTimeout(attachPulseTimerRef.current);
+    }
+    attachPulseTimerRef.current = window.setTimeout(() => {
+      attachPulseTimerRef.current = null;
+      setAttachPulse((current) => (current?.id === id ? null : current));
+    }, ATTACH_PULSE_DURATION_MS);
+  }, []);
 
   // Refs mirror active gesture state so window pointer listeners never read stale closures.
   const dragPreviewRef = useRef<DragPreviewState | null>(null);
@@ -162,6 +200,7 @@ function ReactFlowBoardInner({
     setMarqueePreview(null);
     setDragCreation(null);
     setSnapGuides([]);
+    setHoveredAttachment(null);
     transientStore?.setIsInteracting(false);
   }, [transientStore]);
 
@@ -361,6 +400,9 @@ function ReactFlowBoardInner({
       if (zoomRafRef.current !== null) {
         window.cancelAnimationFrame(zoomRafRef.current);
       }
+      if (attachPulseTimerRef.current !== null) {
+        window.clearTimeout(attachPulseTimerRef.current);
+      }
     };
   }, []);
 
@@ -383,17 +425,38 @@ function ReactFlowBoardInner({
             onResizeObject?.(activeResize.objectId, activeResize.currentRect);
           }
         } else {
-          const changed =
+          const coordsChanged =
             activeResize.currentStart.x !== activeResize.initialStart.x ||
             activeResize.currentStart.y !== activeResize.initialStart.y ||
             activeResize.currentEnd.x !== activeResize.initialEnd.x ||
             activeResize.currentEnd.y !== activeResize.initialEnd.y;
-          if (changed) {
+          const connectionChanged =
+            activeResize.currentSourceId !== activeResize.initialSourceId ||
+            activeResize.currentTargetId !== activeResize.initialTargetId ||
+            !anchorsEqual(activeResize.currentStartAnchor, activeResize.initialStartAnchor) ||
+            !anchorsEqual(activeResize.currentEndAnchor, activeResize.initialEndAnchor);
+
+          if (coordsChanged || connectionChanged) {
             onResizeConnector?.(
               activeResize.objectId,
               activeResize.currentStart,
               activeResize.currentEnd,
+              {
+                sourceId: activeResize.currentSourceId,
+                targetId: activeResize.currentTargetId,
+                startAnchor: activeResize.currentStartAnchor,
+                endAnchor: activeResize.currentEndAnchor,
+              },
             );
+            const attachedPoint =
+              activeResize.handle === "start" && activeResize.currentSourceId
+                ? activeResize.currentStart
+                : activeResize.handle === "end" && activeResize.currentTargetId
+                  ? activeResize.currentEnd
+                  : null;
+            if (attachedPoint) {
+              triggerAttachPulse(attachedPoint);
+            }
           }
         }
         return;
@@ -440,6 +503,7 @@ function ReactFlowBoardInner({
       onResizeObject,
       onSelectedObjectIdsChange,
       transientStore,
+      triggerAttachPulse,
     ],
   );
 
@@ -500,17 +564,101 @@ function ReactFlowBoardInner({
           transientStore?.setIsInteracting(true);
         } else {
           setSnapGuides([]);
-          const endpoints = computeResizedConnectorEndpoints(
-            activeResize.initialStart,
-            activeResize.initialEnd,
-            activeResize.handle,
-            delta,
-            MIN_CONNECTOR_LENGTH,
+          const allObjects = store.getObjects();
+          const currentConnector = allObjects.find(
+            (obj) => obj.id === activeResize.objectId && obj.type === "connector",
           );
+          const oppositeObjectId =
+            activeResize.handle === "start"
+              ? activeResize.currentTargetId
+              : activeResize.currentSourceId;
+          const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(
+            currentViewportRef.current.zoom,
+          );
+          const snapTarget = findBestAttachmentTarget(worldPoint, allObjects, {
+            thresholdWorld,
+            cardinalSnapWorld,
+            excludeIds: oppositeObjectId ? [oppositeObjectId] : undefined,
+          });
+
+          let nextStart = activeResize.currentStart;
+          let nextEnd = activeResize.currentEnd;
+          let nextSourceId = activeResize.currentSourceId;
+          let nextTargetId = activeResize.currentTargetId;
+          let nextStartAnchor = activeResize.currentStartAnchor;
+          let nextEndAnchor = activeResize.currentEndAnchor;
+
+          if (snapTarget) {
+            const nextAnchor = resolveAnchorFromTarget(snapTarget, cardinalSnapWorld);
+            if (activeResize.handle === "start") {
+              nextStart = snapTarget.point;
+              nextSourceId = snapTarget.objectId;
+              nextStartAnchor = nextAnchor;
+            } else {
+              nextEnd = snapTarget.point;
+              nextTargetId = snapTarget.objectId;
+              nextEndAnchor = nextAnchor;
+            }
+          } else {
+            if (activeResize.handle === "start") {
+              nextSourceId = undefined;
+              nextStartAnchor = undefined;
+              const clamped = computeResizedConnectorEndpoints(
+                activeResize.initialStart,
+                activeResize.currentEnd,
+                "start",
+                delta,
+                MIN_CONNECTOR_LENGTH,
+              );
+              nextStart = clamped.start;
+            } else {
+              nextTargetId = undefined;
+              nextEndAnchor = undefined;
+              const clamped = computeResizedConnectorEndpoints(
+                activeResize.currentStart,
+                activeResize.initialEnd,
+                "end",
+                delta,
+                MIN_CONNECTOR_LENGTH,
+              );
+              nextEnd = clamped.end;
+            }
+          }
+
+          // Dynamically re-resolve the opposite endpoint if it is auto-anchored.
+          if (currentConnector && currentConnector.type === "connector") {
+            const objectsById = buildObjectsByIdMap(allObjects);
+            const draft = {
+              ...currentConnector,
+              start: nextStart,
+              end: nextEnd,
+              ...(nextSourceId !== undefined ? { sourceId: nextSourceId } : {}),
+              ...(nextTargetId !== undefined ? { targetId: nextTargetId } : {}),
+              ...(nextStartAnchor !== undefined ? { startAnchor: nextStartAnchor } : {}),
+              ...(nextEndAnchor !== undefined ? { endAnchor: nextEndAnchor } : {}),
+            };
+            if (nextSourceId === undefined) delete draft.sourceId;
+            if (nextTargetId === undefined) delete draft.targetId;
+            if (nextStartAnchor === undefined) delete draft.startAnchor;
+            if (nextEndAnchor === undefined) delete draft.endAnchor;
+            const resolved = resolveConnectorEndpoints(draft, objectsById);
+            nextStart = resolved.start;
+            nextEnd = resolved.end;
+          }
+
           const updated: ResizePreviewState = {
             ...activeResize,
-            currentStart: endpoints.start,
-            currentEnd: endpoints.end,
+            currentStart: nextStart,
+            currentEnd: nextEnd,
+            ...(nextSourceId !== undefined ? { currentSourceId: nextSourceId } : { currentSourceId: undefined }),
+            ...(nextTargetId !== undefined ? { currentTargetId: nextTargetId } : { currentTargetId: undefined }),
+            ...(nextStartAnchor !== undefined
+              ? { currentStartAnchor: nextStartAnchor }
+              : { currentStartAnchor: undefined }),
+            ...(nextEndAnchor !== undefined
+              ? { currentEndAnchor: nextEndAnchor }
+              : { currentEndAnchor: undefined }),
+            snapTarget,
           };
           resizePreviewRef.current = updated;
           setResizePreview(updated);
@@ -783,16 +931,37 @@ function ReactFlowBoardInner({
       event.stopPropagation();
 
       const startWorld = screenToWorld(localPoint, currentViewportRef.current);
+      const objectsById = buildObjectsByIdMap(store.getObjects());
+      const resolved = resolveConnectorEndpoints(target, objectsById);
       const nextResize: ResizePreviewState = {
         kind: "connector",
         pointerId: event.pointerId,
         objectId,
         handle,
         startWorld,
-        initialStart: { ...target.start },
-        initialEnd: { ...target.end },
-        currentStart: { ...target.start },
-        currentEnd: { ...target.end },
+        initialStart: { ...resolved.start },
+        initialEnd: { ...resolved.end },
+        currentStart: { ...resolved.start },
+        currentEnd: { ...resolved.end },
+        ...(target.sourceId !== undefined
+          ? { initialSourceId: target.sourceId, currentSourceId: target.sourceId }
+          : {}),
+        ...(target.targetId !== undefined
+          ? { initialTargetId: target.targetId, currentTargetId: target.targetId }
+          : {}),
+        ...(target.startAnchor !== undefined
+          ? {
+              initialStartAnchor: { ...target.startAnchor },
+              currentStartAnchor: { ...target.startAnchor },
+            }
+          : {}),
+        ...(target.endAnchor !== undefined
+          ? {
+              initialEndAnchor: { ...target.endAnchor },
+              currentEndAnchor: { ...target.endAnchor },
+            }
+          : {}),
+        snapTarget: null,
       };
       resizePreviewRef.current = nextResize;
       setResizePreview(nextResize);
@@ -933,26 +1102,96 @@ function ReactFlowBoardInner({
         return;
       }
       const viewport = { ...currentViewportRef.current };
-      const startWorld = screenToWorld(localPoint, viewport);
+      const rawStartWorld = screenToWorld(localPoint, viewport);
       event.currentTarget.setPointerCapture(event.pointerId);
-      setDragCreation({ toolMode, startWorld, currentWorld: startWorld, viewport });
+
+      if (toolMode === "connector") {
+        const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(viewport.zoom);
+        const startHit = findBestAttachmentTarget(rawStartWorld, store.getObjects(), {
+          thresholdWorld,
+          cardinalSnapWorld,
+        });
+        const startWorld = startHit ? startHit.point : rawStartWorld;
+        const startAnchor = startHit
+          ? resolveAnchorFromTarget(startHit, cardinalSnapWorld)
+          : undefined;
+        setHoveredAttachment(
+          startHit
+            ? { target: startHit, allPorts: getCardinalAttachmentPoints(startHit.object) }
+            : null,
+        );
+        setDragCreation({
+          toolMode,
+          startWorld,
+          currentWorld: startWorld,
+          viewport,
+          ...(startHit ? { sourceId: startHit.objectId } : {}),
+          ...(startAnchor ? { startAnchor } : {}),
+        });
+        return;
+      }
+
+      setDragCreation({ toolMode, startWorld: rawStartWorld, currentWorld: rawStartWorld, viewport });
     },
-    [toLocalPoint, toolMode],
+    [store, toLocalPoint, toolMode],
   );
 
   const handleCreatePointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!dragCreation) {
-        return;
-      }
       const localPoint = toLocalPoint(event.clientX, event.clientY);
       if (!localPoint) {
         return;
       }
-      const currentWorld = screenToWorld(localPoint, dragCreation.viewport);
-      setDragCreation((prev) => (prev ? { ...prev, currentWorld } : null));
+
+      if (!dragCreation) {
+        if (toolMode === "connector") {
+          const viewport = currentViewportRef.current;
+          const worldPoint = screenToWorld(localPoint, viewport);
+          const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(viewport.zoom);
+          const hit = findBestAttachmentTarget(worldPoint, store.getObjects(), {
+            thresholdWorld,
+            cardinalSnapWorld,
+          });
+          setHoveredAttachment(
+            hit ? { target: hit, allPorts: getCardinalAttachmentPoints(hit.object) } : null,
+          );
+        }
+        return;
+      }
+
+      const rawCurrentWorld = screenToWorld(localPoint, dragCreation.viewport);
+      if (dragCreation.toolMode === "connector") {
+        const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(
+          dragCreation.viewport.zoom,
+        );
+        const endHit = findBestAttachmentTarget(rawCurrentWorld, store.getObjects(), {
+          thresholdWorld,
+          cardinalSnapWorld,
+          excludeIds: dragCreation.sourceId ? [dragCreation.sourceId] : undefined,
+        });
+        setHoveredAttachment(
+          endHit ? { target: endHit, allPorts: getCardinalAttachmentPoints(endHit.object) } : null,
+        );
+        const endWorld = endHit ? endHit.point : rawCurrentWorld;
+        const endAnchor = endHit
+          ? resolveAnchorFromTarget(endHit, cardinalSnapWorld)
+          : undefined;
+        setDragCreation((prev) =>
+          prev
+            ? {
+                ...prev,
+                currentWorld: endWorld,
+                ...(endHit ? { targetId: endHit.objectId } : { targetId: undefined }),
+                ...(endAnchor ? { endAnchor } : { endAnchor: undefined }),
+              }
+            : null,
+        );
+        return;
+      }
+
+      setDragCreation((prev) => (prev ? { ...prev, currentWorld: rawCurrentWorld } : null));
     },
-    [dragCreation, toLocalPoint],
+    [dragCreation, store, toLocalPoint, toolMode],
   );
 
   const handleCreatePointerUp = useCallback(
@@ -965,21 +1204,48 @@ function ReactFlowBoardInner({
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
       const localPoint = toLocalPoint(event.clientX, event.clientY);
-      const endWorld = localPoint
+      const rawEndWorld = localPoint
         ? screenToWorld(localPoint, dragCreation.viewport)
         : dragCreation.currentWorld;
+      const { thresholdWorld, cardinalSnapWorld } = getConnectorSnapThresholds(
+        dragCreation.viewport.zoom,
+      );
 
       const created = createBoardObjectForTool(
         toolMode,
-        { start: dragCreation.startWorld, end: endWorld },
+        toolMode === "connector"
+          ? {
+              start: dragCreation.startWorld,
+              end: dragCreation.targetId ? dragCreation.currentWorld : rawEndWorld,
+              ...(dragCreation.sourceId !== undefined ? { sourceId: dragCreation.sourceId } : {}),
+              ...(dragCreation.targetId !== undefined ? { targetId: dragCreation.targetId } : {}),
+              ...(dragCreation.startAnchor !== undefined
+                ? { startAnchor: dragCreation.startAnchor }
+                : {}),
+              ...(dragCreation.endAnchor !== undefined
+                ? { endAnchor: dragCreation.endAnchor }
+                : {}),
+              snapThresholdWorld: thresholdWorld,
+              cardinalSnapWorld,
+            }
+          : { start: dragCreation.startWorld, end: rawEndWorld },
         { existingObjects: store.getObjects() },
       );
 
       setDragCreation(null);
+      setHoveredAttachment(null);
       store.addObject(created);
       onObjectCreated?.(created);
+
+      if (created.type === "connector") {
+        if (created.targetId) {
+          triggerAttachPulse(created.end);
+        } else if (created.sourceId) {
+          triggerAttachPulse(created.start);
+        }
+      }
     },
-    [dragCreation, onObjectCreated, store, toLocalPoint, toolMode],
+    [dragCreation, onObjectCreated, store, toLocalPoint, toolMode, triggerAttachPulse],
   );
 
   const gridMetrics = useMemo(
@@ -1133,7 +1399,7 @@ function ReactFlowBoardInner({
         </ReactFlow>
 
         <SelectionOverlay
-          objects={snapshot.objects}
+          objects={previewObjects}
           selectedObjectIds={selectedObjectIds}
           editingObjectId={editingObjectId}
           viewport={overlayViewport}
@@ -1142,6 +1408,8 @@ function ReactFlowBoardInner({
           resizePreview={resizePreview}
           marqueePreview={marqueePreview}
           snapGuides={snapGuides}
+          hoveredAttachment={toolMode === "connector" ? hoveredAttachment : null}
+          attachPulse={attachPulse}
           onStartBoxResize={handleStartBoxResize}
           onStartConnectorResize={handleStartConnectorResize}
         />
@@ -1153,7 +1421,15 @@ function ReactFlowBoardInner({
             onPointerDown={handleCreatePointerDown}
             onPointerMove={handleCreatePointerMove}
             onPointerUp={handleCreatePointerUp}
-            onPointerCancel={() => setDragCreation(null)}
+            onPointerLeave={() => {
+              if (!dragCreation) {
+                setHoveredAttachment(null);
+              }
+            }}
+            onPointerCancel={() => {
+              setDragCreation(null);
+              setHoveredAttachment(null);
+            }}
           >
             {previewScreen?.kind === "rect" && (
               <div

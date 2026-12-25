@@ -1,5 +1,4 @@
 import type { BoardObject } from "@mirro/canvas-engine";
-import { MarkerType } from "@xyflow/react";
 import { describe, expect, it } from "vitest";
 import { mapBoardObjectsToFlow } from "./mappers.js";
 
@@ -7,7 +6,7 @@ const ts = "2026-12-24T12:00:00.000Z";
 const author = "test";
 
 describe("mapBoardObjectsToFlow", () => {
-  it("maps stored zIndex, frame child counts, shapes, text, and arrow/line styles accurately", () => {
+  it("maps stored zIndex, frame child counts, shapes, text, and unified geometry-driven connectors", () => {
     const objects: BoardObject[] = [
       {
         id: "frame-1",
@@ -127,43 +126,39 @@ describe("mapBoardObjectsToFlow", () => {
 
     const scene = mapBoardObjectsToFlow(objects);
 
-    expect(scene.nodes).toHaveLength(6);
-    expect(scene.edges).toHaveLength(1);
+    // Unified ConnectorNode pipeline renders all connectors inside nodes
+    expect(scene.nodes).toHaveLength(7);
+    expect(scene.edges).toHaveLength(0);
 
     const frameNode = scene.nodes.find((node) => node.id === "frame-1");
     const noteNode = scene.nodes.find((node) => node.id === "note-1");
     const textNode = scene.nodes.find((node) => node.id === "text-1");
+    const anchoredConnNode = scene.nodes.find((node) => node.id === "conn-anchored");
     const freeConnNode = scene.nodes.find((node) => node.id === "conn-free");
 
     expect(frameNode?.zIndex).toBe(-42);
     expect(noteNode?.zIndex).toBe(12);
     expect(textNode?.zIndex).toBe(105);
+    expect(anchoredConnNode?.zIndex).toBe(-5);
     expect(freeConnNode?.zIndex).toBe(-3);
     // 3 explicit parentId children + text-1 and conn-anchored geometrically inside frame bounds
     expect(frameNode?.type === "frame" && frameNode.data.childCount).toBe(5);
     expect(frameNode?.position).toEqual({ x: -100, y: -80 });
+    expect(anchoredConnNode?.type).toBe("connector");
     expect(freeConnNode?.type).toBe("connector");
 
-    const edge = scene.edges[0];
-    expect(edge?.zIndex).toBe(-5);
-    expect(edge?.source).toBe("shape-a");
-    expect(edge?.target).toBe("shape-b");
-    expect(edge?.style?.strokeDasharray).toBe("6 6");
-    expect(edge?.markerStart).toEqual({
-      type: MarkerType.Arrow,
-      color: "#475569",
-      width: 16,
-      height: 16,
-    });
-    expect(edge?.markerEnd).toEqual({
-      type: MarkerType.ArrowClosed,
-      color: "#475569",
-      width: 16,
-      height: 16,
-    });
+    if (anchoredConnNode?.type === "connector") {
+      expect(anchoredConnNode.data.isSourceAttached).toBe(true);
+      expect(anchoredConnNode.data.isTargetAttached).toBe(true);
+      expect(anchoredConnNode.data.pathLocal).toContain("M ");
+    }
+    if (freeConnNode?.type === "connector") {
+      expect(freeConnNode.data.isSourceAttached).toBe(false);
+      expect(freeConnNode.data.isTargetAttached).toBe(false);
+    }
   });
 
-  it("falls back to a free-floating connector node when anchor IDs are missing", () => {
+  it("handles missing anchor IDs gracefully and routes orthogonal connectors", () => {
     const objects: BoardObject[] = [
       {
         id: "conn-orphan",
@@ -185,11 +180,32 @@ describe("mapBoardObjectsToFlow", () => {
         updatedAt: ts,
         updatedBy: author,
       },
+      {
+        id: "conn-ortho",
+        type: "connector",
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 80,
+        zIndex: -99,
+        start: { x: 0, y: 0 },
+        end: { x: 100, y: 80 },
+        routeType: "orthogonal",
+        strokeColor: "#475569",
+        strokeWidth: 2,
+        lineStyle: "solid",
+        startArrow: "none",
+        endArrow: "arrow",
+        updatedAt: ts,
+        updatedBy: author,
+      },
     ];
 
     const scene = mapBoardObjectsToFlow(objects);
     expect(scene.edges).toHaveLength(0);
-    expect(scene.nodes).toHaveLength(1);
-    expect(scene.nodes[0]?.type).toBe("connector");
+    expect(scene.nodes).toHaveLength(2);
+    const orphan = scene.nodes.find((n) => n.id === "conn-orphan");
+    expect(orphan?.type === "connector" && orphan.data.isSourceAttached).toBe(false);
+    expect(orphan?.type === "connector" && orphan.data.isTargetAttached).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 import type { BoardObjectUpdateEntry } from "./board-store.js";
+import { computeAttachedConnectorUpdates } from "./connector-geometry.js";
 import { getRectBounds, rectsIntersect } from "./geometry.js";
 import type { Point, Rect, Size } from "./geometry.js";
 import {
@@ -9,7 +10,7 @@ import {
 } from "./object-defaults.js";
 import { computeConnectorBounds } from "./object-factory.js";
 import { getBoardObjectBounds } from "./types.js";
-import type { BoardObject, BoardObjectType, ConnectorObject } from "./types.js";
+import type { BoardObject, BoardObjectPatch, BoardObjectType, ConnectorObject } from "./types.js";
 
 export type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
@@ -216,9 +217,32 @@ export function getSelectionLockState(
 }
 
 /**
+ * Returns true when an object is a connector with at least one valid anchor ID
+ * referencing an existing non-connector object on the board.
+ */
+export function hasConnectorAnchor(
+  object: BoardObject,
+  objects: readonly BoardObject[],
+): object is ConnectorObject {
+  if (object.type !== "connector" || (!object.sourceId && !object.targetId)) {
+    return false;
+  }
+  for (const candidate of objects) {
+    if (candidate.type === "connector") {
+      continue;
+    }
+    if (candidate.id === object.sourceId || candidate.id === object.targetId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Computes atomic move updates for all unlocked target objects while preserving
  * relative offsets. Free-floating connectors translate both endpoints; anchored
- * connectors update endpoints whose anchor nodes moved (avoiding double translation).
+ * or single-ended connectors dynamically recompute attached endpoints from object
+ * geometry (avoiding double translation).
  */
 export function computeMoveUpdates(
   objects: readonly BoardObject[],
@@ -232,66 +256,50 @@ export function computeMoveUpdates(
 
   const targetSet = new Set(targetIds);
   const movedNonConnectorIds = new Set<string>();
-  const objectsById = new Map<string, BoardObject>();
+  const postMoveObjectsById = new Map<string, BoardObject>();
+  const updates: BoardObjectUpdateEntry[] = [];
+
   for (const object of objects) {
-    objectsById.set(object.id, object);
     if (object.type !== "connector" && targetSet.has(object.id) && !object.locked) {
       movedNonConnectorIds.add(object.id);
+      const movedObj = {
+        ...object,
+        x: object.x + delta.x,
+        y: object.y + delta.y,
+        updatedAt: now,
+      };
+      postMoveObjectsById.set(object.id, movedObj);
+      updates.push({
+        id: object.id,
+        patch: {
+          x: movedObj.x,
+          y: movedObj.y,
+          updatedAt: now,
+        },
+      });
+    } else {
+      postMoveObjectsById.set(object.id, object);
     }
   }
 
-  const updates: BoardObjectUpdateEntry[] = [];
+  // Handle free-floating connectors directly, and collect single-ended connectors
+  // whose free endpoint should translate with the selection.
+  const connectorUpdatesHandled = new Set<string>();
   for (const object of objects) {
-    if (object.type === "connector") {
-      const anchored = isAnchoredConnector(object, objects);
-      if (anchored && object.sourceId && object.targetId) {
-        const sourceMoved = movedNonConnectorIds.has(object.sourceId);
-        const targetMoved = movedNonConnectorIds.has(object.targetId);
-        if (!sourceMoved && !targetMoved) {
-          continue;
-        }
-        const source = objectsById.get(object.sourceId);
-        const target = objectsById.get(object.targetId);
-        const nextStart: Point = source
-          ? {
-              x: source.x + source.width + (sourceMoved ? delta.x : 0),
-              y: source.y + source.height / 2 + (sourceMoved ? delta.y : 0),
-            }
-          : {
-              x: object.start.x + (sourceMoved ? delta.x : 0),
-              y: object.start.y + (sourceMoved ? delta.y : 0),
-            };
-        const nextEnd: Point = target
-          ? {
-              x: target.x + (targetMoved ? delta.x : 0),
-              y: target.y + target.height / 2 + (targetMoved ? delta.y : 0),
-            }
-          : {
-              x: object.end.x + (targetMoved ? delta.x : 0),
-              y: object.end.y + (targetMoved ? delta.y : 0),
-            };
-        const bounds = computeConnectorBounds(nextStart, nextEnd);
-        updates.push({
-          id: object.id,
-          patch: {
-            start: nextStart,
-            end: nextEnd,
-            x: bounds.x,
-            y: bounds.y,
-            width: bounds.width,
-            height: bounds.height,
-            updatedAt: now,
-          },
-        });
-        continue;
-      }
+    if (object.type !== "connector") {
+      continue;
+    }
+    const sourceExists = Boolean(object.sourceId && postMoveObjectsById.get(object.sourceId)?.type !== "connector" && postMoveObjectsById.has(object.sourceId));
+    const targetExists = Boolean(object.targetId && postMoveObjectsById.get(object.targetId)?.type !== "connector" && postMoveObjectsById.has(object.targetId));
 
+    if (!sourceExists && !targetExists) {
       if (!targetSet.has(object.id) || object.locked) {
         continue;
       }
       const nextStart: Point = { x: object.start.x + delta.x, y: object.start.y + delta.y };
       const nextEnd: Point = { x: object.end.x + delta.x, y: object.end.y + delta.y };
       const bounds = computeConnectorBounds(nextStart, nextEnd);
+      connectorUpdatesHandled.add(object.id);
       updates.push({
         id: object.id,
         patch: {
@@ -307,20 +315,122 @@ export function computeMoveUpdates(
       continue;
     }
 
-    if (!targetSet.has(object.id) || object.locked) {
-      continue;
+    // For single-ended connectors that are directly selected, translate their free end
+    // and let computeAttachedConnectorUpdates resolve the anchored end dynamically.
+    if (sourceExists !== targetExists && targetSet.has(object.id) && !object.locked) {
+      const nextStart: Point = sourceExists
+        ? object.start
+        : { x: object.start.x + delta.x, y: object.start.y + delta.y };
+      const nextEnd: Point = targetExists
+        ? object.end
+        : { x: object.end.x + delta.x, y: object.end.y + delta.y };
+      postMoveObjectsById.set(object.id, { ...object, start: nextStart, end: nextEnd });
+      movedNonConnectorIds.add(sourceExists ? object.sourceId! : object.targetId!);
     }
-    updates.push({
-      id: object.id,
-      patch: {
-        x: object.x + delta.x,
-        y: object.y + delta.y,
-        updatedAt: now,
-      },
-    });
+  }
+
+  const objectsForConnectorSync = objects.map((object) =>
+    object.type === "connector" ? (postMoveObjectsById.get(object.id) ?? object) : object,
+  );
+  const attachedUpdates = computeAttachedConnectorUpdates(
+    objectsForConnectorSync,
+    movedNonConnectorIds,
+    now,
+    postMoveObjectsById,
+  );
+
+  for (const entry of attachedUpdates) {
+    if (!connectorUpdatesHandled.has(entry.id)) {
+      updates.push(entry);
+    }
   }
 
   return updates;
+}
+
+/**
+ * Computes atomic update entries for resizing a non-connector object along with
+ * any connectors anchored to it.
+ */
+export function computeResizeObjectUpdates(
+  objects: readonly BoardObject[],
+  objectId: string,
+  nextRect: Rect,
+  now: string = defaultNow(),
+): BoardObjectUpdateEntry[] {
+  const target = objects.find((object) => object.id === objectId);
+  if (!target || target.type === "connector" || target.locked) {
+    return [];
+  }
+
+  const resizedObject: BoardObject = {
+    ...target,
+    x: nextRect.x,
+    y: nextRect.y,
+    width: nextRect.width,
+    height: nextRect.height,
+    updatedAt: now,
+  };
+
+  const updatedById = new Map<string, BoardObject>();
+  for (const object of objects) {
+    updatedById.set(object.id, object.id === objectId ? resizedObject : object);
+  }
+
+  const connectorUpdates = computeAttachedConnectorUpdates(
+    objects,
+    new Set([objectId]),
+    now,
+    updatedById,
+  );
+
+  return [
+    {
+      id: objectId,
+      patch: {
+        x: nextRect.x,
+        y: nextRect.y,
+        width: nextRect.width,
+        height: nextRect.height,
+        updatedAt: now,
+      },
+    },
+    ...connectorUpdates,
+  ];
+}
+
+/**
+ * Computes attached connector updates when geometry-affecting properties (such as
+ * shapeKind or rotation) change on a non-connector object.
+ */
+export function computeObjectChangeConnectorUpdates(
+  objects: readonly BoardObject[],
+  objectId: string,
+  patch: BoardObjectPatch,
+  now: string = defaultNow(),
+): BoardObjectUpdateEntry[] {
+  const target = objects.find((object) => object.id === objectId);
+  if (!target || target.type === "connector") {
+    return [];
+  }
+  const hasGeometryChange =
+    "shapeKind" in patch ||
+    "rotation" in patch ||
+    "x" in patch ||
+    "y" in patch ||
+    "width" in patch ||
+    "height" in patch;
+  if (!hasGeometryChange) {
+    return [];
+  }
+
+  const nextObject = { ...target, ...patch, id: target.id, type: target.type } as BoardObject;
+  const updatedById = new Map<string, BoardObject>();
+  for (const object of objects) {
+    updatedById.set(object.id, object.id === objectId ? nextObject : object);
+  }
+
+  return computeAttachedConnectorUpdates(objects, new Set([objectId]), now, updatedById);
 }
 
 /**
@@ -512,9 +622,17 @@ export function cloneObjectsForPaste(
       if (hasMappedAnchors && mappedSourceId && mappedTargetId) {
         clone.sourceId = mappedSourceId;
         clone.targetId = mappedTargetId;
+        if (source.startAnchor) {
+          clone.startAnchor = { ...source.startAnchor };
+        }
+        if (source.endAnchor) {
+          clone.endAnchor = { ...source.endAnchor };
+        }
       } else {
         delete clone.sourceId;
         delete clone.targetId;
+        delete clone.startAnchor;
+        delete clone.endAnchor;
       }
 
       clonedByOldId.set(source.id, clone);

@@ -16,6 +16,8 @@ function cloneBoardObject<T extends BoardObject>(object: T): T {
       ...object,
       start: { ...object.start },
       end: { ...object.end },
+      ...(object.startAnchor ? { startAnchor: { ...object.startAnchor } } : {}),
+      ...(object.endAnchor ? { endAnchor: { ...object.endAnchor } } : {}),
     };
   }
   return { ...object };
@@ -133,11 +135,25 @@ export class InMemoryBoardStore implements BoardStore {
     if (updated.type === "connector") {
       updated.start = { ...updated.start };
       updated.end = { ...updated.end };
-      const bounds = computeConnectorBounds(updated.start, updated.end);
-      updated.x = bounds.x;
-      updated.y = bounds.y;
-      updated.width = bounds.width;
-      updated.height = bounds.height;
+      if (updated.startAnchor) {
+        updated.startAnchor = { ...updated.startAnchor };
+      }
+      if (updated.endAnchor) {
+        updated.endAnchor = { ...updated.endAnchor };
+      }
+      const patchRecord = patch as Record<string, unknown>;
+      const hasExplicitBounds =
+        typeof patchRecord["x"] === "number" &&
+        typeof patchRecord["y"] === "number" &&
+        typeof patchRecord["width"] === "number" &&
+        typeof patchRecord["height"] === "number";
+      if (!hasExplicitBounds && ("start" in patchRecord || "end" in patchRecord)) {
+        const bounds = computeConnectorBounds(updated.start, updated.end);
+        updated.x = bounds.x;
+        updated.y = bounds.y;
+        updated.width = bounds.width;
+        updated.height = bounds.height;
+      }
     }
 
     return updated;
