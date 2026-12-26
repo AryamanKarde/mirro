@@ -55,6 +55,7 @@ import { SAMPLE_BOARD_OBJECTS } from "./canvas/sample-board.js";
 import { createBoardTransientStore } from "./canvas/transient-store.js";
 import { useBoardKeyboardShortcuts } from "./canvas/useBoardKeyboardShortcuts.js";
 import { AiPanel } from "./components/AiPanel.js";
+import { AcceptInviteDialog } from "./components/AcceptInviteDialog.js";
 import { CanvasToolbar } from "./components/CanvasToolbar.js";
 import { CommentsPanel, type CommentDraftAnchor } from "./components/CommentsPanel.js";
 import { ContextMenu } from "./components/ContextMenu.js";
@@ -67,6 +68,7 @@ import { MiniMapNavigator } from "./components/MiniMapNavigator.js";
 import { ObjectToolbar } from "./components/ObjectToolbar.js";
 import { OfflineBanner } from "./components/OfflineBanner.js";
 import { ServerBoardsModal } from "./components/ServerBoardsModal.js";
+import { ShareBoardModal } from "./components/ShareBoardModal.js";
 import { TemplatePickerModal } from "./components/TemplatePickerModal.js";
 import { ToastNotice } from "./components/ToastNotice.js";
 import type { ToastMessage, ToastTone } from "./components/ToastNotice.js";
@@ -231,21 +233,88 @@ function createInitialBoardBootstrap(
   };
 }
 
+function consumeUrlToken(paramName: "share" | "invite"): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const url = new URL(window.location.href);
+  const raw = url.searchParams.get(paramName)?.trim();
+  if (!raw) {
+    return null;
+  }
+  url.searchParams.delete(paramName);
+  window.history.replaceState(null, "", url.toString());
+  return raw;
+}
+
 export function App() {
   const [activeServerBoardId, setActiveServerBoardId] = useState<string | null>(() =>
     readActiveServerBoardIdFromUrl(),
   );
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() =>
+    consumeUrlToken("invite"),
+  );
+  const [initialShareToken] = useState<string | null>(() => consumeUrlToken("share"));
+  const [shareBootstrapError, setShareBootstrapError] = useState<string | null>(null);
+  const [resolvingShare, setResolvingShare] = useState<boolean>(() => Boolean(initialShareToken));
 
   const handleOpenBoardMode = useCallback((nextServerBoardId: string | null) => {
     writeActiveServerBoardIdToUrl(nextServerBoardId);
     setActiveServerBoardId(nextServerBoardId);
   }, []);
 
+  useEffect(() => {
+    if (!initialShareToken) {
+      return;
+    }
+
+    let cancelled = false;
+    void DEFAULT_API_CLIENT.resolveShareLink(initialShareToken).then(
+      (resolved) => {
+        if (cancelled) return;
+        DEFAULT_API_CLIENT.setShareToken(resolved.board.id, resolved.accessToken);
+        writeActiveServerBoardIdToUrl(resolved.board.id);
+        setActiveServerBoardId(resolved.board.id);
+        setResolvingShare(false);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        setShareBootstrapError(
+          err instanceof Error
+            ? err.message
+            : "This share link is invalid, expired, revoked, or restricted.",
+        );
+        setResolvingShare(false);
+      },
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialShareToken]);
+
+  if (resolvingShare) {
+    return (
+      <main className="whiteboard-shell">
+        <div className="empty-board-layer" role="status" aria-live="polite">
+          <div className="empty-board-card">
+            <h2 className="empty-board-title">Opening shared board…</h2>
+            <p className="empty-board-subtitle">Validating share link access.</p>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <BoardSessionView
       key={activeServerBoardId ?? "local"}
       activeServerBoardId={activeServerBoardId}
       onOpenBoardMode={handleOpenBoardMode}
+      pendingInviteToken={pendingInviteToken}
+      onClearPendingInviteToken={() => setPendingInviteToken(null)}
+      shareBootstrapError={shareBootstrapError}
+      onClearShareBootstrapError={() => setShareBootstrapError(null)}
     />
   );
 }
@@ -253,13 +322,27 @@ export function App() {
 interface BoardSessionViewProps {
   activeServerBoardId: string | null;
   onOpenBoardMode: (nextServerBoardId: string | null) => void;
+  pendingInviteToken: string | null;
+  onClearPendingInviteToken: () => void;
+  shareBootstrapError: string | null;
+  onClearShareBootstrapError: () => void;
 }
 
 function BoardSessionView({
   activeServerBoardId,
   onOpenBoardMode,
+  pendingInviteToken,
+  onClearPendingInviteToken,
+  shareBootstrapError,
+  onClearShareBootstrapError,
 }: BoardSessionViewProps) {
-  const [isServerBoardsOpen, setIsServerBoardsOpen] = useState(false);
+  const isGuestShare = Boolean(
+    activeServerBoardId && DEFAULT_API_CLIENT.hasShareTokenForBoard(activeServerBoardId),
+  );
+  const [isServerBoardsOpen, setIsServerBoardsOpen] = useState(
+    () => Boolean(pendingInviteToken && !DEFAULT_API_CLIENT.hasAuth()),
+  );
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -364,6 +447,13 @@ function BoardSessionView({
   const showToast = useCallback((tone: ToastTone, text: string) => {
     setToast({ id: nextToastIdRef.current++, tone, text });
   }, []);
+
+  useEffect(() => {
+    if (shareBootstrapError) {
+      showToast("error", shareBootstrapError);
+      onClearShareBootstrapError();
+    }
+  }, [onClearShareBootstrapError, shareBootstrapError, showToast]);
 
   const dismissToast = useCallback(() => {
     setToast(null);
@@ -473,7 +563,7 @@ function BoardSessionView({
   const boardComments = useBoardComments({
     apiClient: DEFAULT_API_CLIENT,
     boardId: activeServerBoardId,
-    enabled: Boolean(activeServerBoardId && serverBoardHydrated),
+    enabled: Boolean(activeServerBoardId && serverBoardHydrated && !isGuestShare),
   });
 
   // Load board metadata & authorize before opening the live Yjs WebSocket session.
@@ -499,7 +589,7 @@ function BoardSessionView({
         setServerBoardHydrated(true);
         persistence.markSynced(baseStore.getSnapshot().version, doc.meta.updatedAt);
         scheduleFitToContent();
-        if (DEFAULT_API_CLIENT.hasAuth()) {
+        if (DEFAULT_API_CLIENT.hasAuth() && !DEFAULT_API_CLIENT.hasShareTokenForBoard(activeServerBoardId)) {
           void DEFAULT_API_CLIENT.recordBoardVisit(activeServerBoardId).catch(() => {});
         }
       },
@@ -1407,12 +1497,14 @@ function BoardSessionView({
           persistenceStatus={persistence.status}
           persistenceError={persistence.error}
           storageMode={activeServerBoardId ? "server" : "local"}
+          isGuestShare={isGuestShare}
           realtimeStatus={collabSnapshot.status}
           realtimeError={collabSnapshot.error}
           isReadOnly={Boolean(activeServerBoardId) && !collabSnapshot.canEdit}
           readOnlyReason={collabSnapshot.readOnlyReason}
           collaborators={collabSnapshot.collaborators}
           onOpenBoards={() => setIsServerBoardsOpen(true)}
+          onOpenShare={() => setIsShareOpen(true)}
           onRetrySave={activeServerBoardId ? collaboration.reconnect : persistence.retrySave}
           onRenameBoard={handleRenameBoard}
           onUndo={handleUndo}
@@ -1595,12 +1687,38 @@ function BoardSessionView({
         onNotify={showToast}
       />
 
+      <ShareBoardModal
+        isOpen={isShareOpen}
+        boardId={activeServerBoardId}
+        boardTitle={snapshot.meta.title}
+        apiClient={DEFAULT_API_CLIENT}
+        onClose={() => setIsShareOpen(false)}
+        onNotify={showToast}
+      />
+
+      <AcceptInviteDialog
+        token={pendingInviteToken && DEFAULT_API_CLIENT.hasAuth() ? pendingInviteToken : null}
+        apiClient={DEFAULT_API_CLIENT}
+        onClose={onClearPendingInviteToken}
+        onAccepted={(inv) => {
+          onClearPendingInviteToken();
+          if (inv.boardId) {
+            onOpenBoardMode(inv.boardId);
+          } else {
+            setIsServerBoardsOpen(true);
+          }
+        }}
+        onNotify={showToast}
+      />
+
       <ServerBoardsModal
         isOpen={isServerBoardsOpen}
         apiClient={DEFAULT_API_CLIENT}
         localRepository={DEFAULT_BOARD_REPOSITORY}
         localBoardId={DEFAULT_BOARD_ID}
         activeServerBoardId={activeServerBoardId}
+        pendingInviteToken={pendingInviteToken}
+        onClearPendingInviteToken={onClearPendingInviteToken}
         onClose={() => setIsServerBoardsOpen(false)}
         onOpenBoard={onOpenBoardMode}
         onNotify={showToast}

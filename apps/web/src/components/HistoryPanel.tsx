@@ -120,8 +120,19 @@ export function HistoryPanel({
   }, [apiClient, boardId, isOpen, isServerBoard]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    if (!isOpen || !isServerBoard || !boardId || !apiClient.hasAuth()) {
+      return;
+    }
+    let active = true;
+    queueMicrotask(() => {
+      if (active) {
+        void loadData();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [apiClient, boardId, isOpen, isServerBoard, loadData]);
 
   if (!isOpen) {
     return null;

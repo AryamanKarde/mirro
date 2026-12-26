@@ -2,6 +2,7 @@ import { BOARD_TEMPLATES } from "@mirro/canvas-engine";
 import type {
   BoardSummary,
   BoardTemplateId,
+  InvitationSummary,
   PublicUser,
   WorkspaceSummary,
 } from "@mirro/shared";
@@ -14,6 +15,7 @@ import {
   migrateLocalBoardToServer,
 } from "../persistence/local-migration.js";
 import { CloseIcon } from "./Icons.js";
+import { WorkspaceMembersModal } from "./WorkspaceMembersModal.js";
 
 export interface ServerBoardsModalProps {
   isOpen: boolean;
@@ -21,12 +23,14 @@ export interface ServerBoardsModalProps {
   localRepository: LocalBoardRepository;
   localBoardId: string;
   activeServerBoardId: string | null;
+  pendingInviteToken?: string | null;
+  onClearPendingInviteToken?: () => void;
   onClose: () => void;
   onOpenBoard: (boardId: string | null) => void;
   onNotify: (tone: "info" | "success" | "warning" | "error", text: string) => void;
 }
 
-type BoardViewTab = "all" | "favorites" | "recent" | "archived";
+type BoardViewTab = "all" | "favorites" | "recent" | "archived" | "invitations";
 
 export function ServerBoardsModal({
   isOpen,
@@ -34,6 +38,8 @@ export function ServerBoardsModal({
   localRepository,
   localBoardId,
   activeServerBoardId,
+  pendingInviteToken = null,
+  onClearPendingInviteToken,
   onClose,
   onOpenBoard,
   onNotify,
@@ -58,6 +64,9 @@ export function ServerBoardsModal({
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
   const [workspaceRenameDraft, setWorkspaceRenameDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [myInvitations, setMyInvitations] = useState<InvitationSummary[]>([]);
+  const [pasteInviteToken, setPasteInviteToken] = useState("");
+  const [membersWorkspace, setMembersWorkspace] = useState<WorkspaceSummary | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [canMigrateLocal, setCanMigrateLocal] = useState(false);
@@ -78,7 +87,7 @@ export function ServerBoardsModal({
     setLoadingData(true);
     setError(null);
     try {
-      const [meRes, wsRes, boardsRes] = await Promise.all([
+      const [meRes, wsRes, boardsRes, invRes] = await Promise.all([
         apiClient.getMe(),
         apiClient.listWorkspaces(1, 50),
         apiClient.listBoards({
@@ -90,6 +99,7 @@ export function ServerBoardsModal({
           page: 1,
           limit: 50,
         }),
+        apiClient.listMyInvitations().catch(() => ({ invitations: [] })),
       ]);
       setUser(meRes.user);
       setWorkspaces(wsRes.workspaces);
@@ -99,6 +109,7 @@ export function ServerBoardsModal({
           : (wsRes.workspaces[0]?.id ?? ""),
       );
       setBoards(boardsRes.boards);
+      setMyInvitations(invRes.invitations);
       setCanMigrateLocal(hasPendingLocalBoardMigration(localRepository, localBoardId));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load boards from server.");
@@ -111,7 +122,15 @@ export function ServerBoardsModal({
     if (!isOpen || !apiClient.hasAuth()) {
       return;
     }
-    void loadAccountAndBoards();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) {
+        void loadAccountAndBoards();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [apiClient, isOpen, loadAccountAndBoards]);
 
   if (!isOpen) {
@@ -133,6 +152,28 @@ export function ServerBoardsModal({
         });
       }
       setPassword("");
+      if (pendingInviteToken) {
+        try {
+          const accepted = await apiClient.acceptInvitationByToken(pendingInviteToken);
+          onClearPendingInviteToken?.();
+          onNotify(
+            "success",
+            accepted.invitation.targetType === "BOARD"
+              ? `Joined board "${accepted.invitation.boardTitle ?? "board"}"`
+              : `Joined workspace "${accepted.invitation.workspaceName ?? "workspace"}"`,
+          );
+          if (accepted.invitation.boardId) {
+            onOpenBoard(accepted.invitation.boardId);
+            onClose();
+            return;
+          }
+        } catch (invErr) {
+          onNotify(
+            "error",
+            invErr instanceof Error ? invErr.message : "Could not accept invitation token.",
+          );
+        }
+      }
       await loadAccountAndBoards();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
@@ -322,9 +363,58 @@ export function ServerBoardsModal({
     }
   };
 
+  const handleAcceptInviteById = async (inv: InvitationSummary) => {
+    setError(null);
+    try {
+      const res = await apiClient.acceptInvitationById(inv.id);
+      onNotify(
+        "success",
+        res.invitation.targetType === "BOARD"
+          ? `Joined board "${res.invitation.boardTitle ?? "board"}"`
+          : `Joined workspace "${res.invitation.workspaceName ?? "workspace"}"`,
+      );
+      await loadAccountAndBoards();
+      if (res.invitation.boardId) {
+        onOpenBoard(res.invitation.boardId);
+        onClose();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to accept invitation.");
+    }
+  };
+
+  const handleAcceptPastedToken = async (event: FormEvent) => {
+    event.preventDefault();
+    const raw = pasteInviteToken.trim();
+    if (!raw) return;
+    const tokenMatch = /[?&]invite=([^&]+)/.exec(raw);
+    const token = tokenMatch?.[1] ? decodeURIComponent(tokenMatch[1]) : raw;
+    setError(null);
+    try {
+      const res = await apiClient.acceptInvitationByToken(token);
+      setPasteInviteToken("");
+      onNotify(
+        "success",
+        res.invitation.targetType === "BOARD"
+          ? `Joined board "${res.invitation.boardTitle ?? "board"}"`
+          : `Joined workspace "${res.invitation.workspaceName ?? "workspace"}"`,
+      );
+      await loadAccountAndBoards();
+      if (res.invitation.boardId) {
+        onOpenBoard(res.invitation.boardId);
+        onClose();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to accept invitation token.");
+    }
+  };
+
   const activeFilterWorkspace = workspaceFilterId
     ? workspaces.find((w) => w.id === workspaceFilterId)
     : undefined;
+  const membersTargetWorkspace =
+    activeFilterWorkspace ?? workspaces.find((w) => w.id === selectedWorkspaceId) ?? workspaces[0];
+  const pendingInviteCount = myInvitations.filter((i) => i.status === "PENDING").length;
 
   return (
     <div
@@ -371,6 +461,11 @@ export function ServerBoardsModal({
 
         {!user ? (
           <form className="server-auth-form" onSubmit={(e) => void handleAuthSubmit(e)}>
+            {pendingInviteToken && (
+              <div className="server-migration-banner">
+                <span>Sign in or create an account with the invited email to accept your invitation.</span>
+              </div>
+            )}
             <div className="server-tabs">
               <button
                 type="button"
@@ -477,6 +572,15 @@ export function ServerBoardsModal({
                   }}
                 >
                   Rename
+                </button>
+              )}
+              {membersTargetWorkspace && (
+                <button
+                  type="button"
+                  className="server-btn-secondary"
+                  onClick={() => setMembersWorkspace(membersTargetWorkspace)}
+                >
+                  Members
                 </button>
               )}
               <button
@@ -597,6 +701,7 @@ export function ServerBoardsModal({
                     ["favorites", "Favorites"],
                     ["recent", "Recent"],
                     ["archived", "Archived"],
+                    ["invitations", pendingInviteCount > 0 ? `Invitations (${pendingInviteCount})` : "Invitations"],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -630,7 +735,55 @@ export function ServerBoardsModal({
               </div>
             </div>
 
-            {loadingData ? (
+            {viewTab === "invitations" ? (
+              <div className="share-modal-body">
+                <form className="server-create-row" onSubmit={(e) => void handleAcceptPastedToken(e)}>
+                  <input
+                    type="text"
+                    className="server-input"
+                    placeholder="Paste invite token or ?invite= link…"
+                    value={pasteInviteToken}
+                    onChange={(e) => setPasteInviteToken(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="server-btn-primary"
+                    disabled={!pasteInviteToken.trim()}
+                  >
+                    Accept token
+                  </button>
+                </form>
+                {myInvitations.length === 0 ? (
+                  <p className="server-empty-text">No pending invitations for your email.</p>
+                ) : (
+                  <ul className="server-board-list">
+                    {myInvitations.map((inv) => (
+                      <li key={inv.id} className="server-board-row share-member-row">
+                        <div className="share-member-info">
+                          <span className="server-board-name">
+                            {inv.targetType === "BOARD"
+                              ? `Board: ${inv.boardTitle ?? inv.boardId}`
+                              : `Workspace: ${inv.workspaceName ?? inv.workspaceId}`}
+                          </span>
+                          <span className="server-board-meta">
+                            Role: {inv.roleCode} · Invited by{" "}
+                            {inv.invitedBy?.displayName ?? "Unknown"} · Expires{" "}
+                            {new Date(inv.expiresAt).toLocaleDateString()}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="server-btn-primary"
+                          onClick={() => void handleAcceptInviteById(inv)}
+                        >
+                          Accept
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : loadingData ? (
               <p className="server-empty-text">Loading boards…</p>
             ) : boards.length === 0 ? (
               <p className="server-empty-text">
@@ -718,6 +871,14 @@ export function ServerBoardsModal({
           </div>
         )}
       </div>
+
+      <WorkspaceMembersModal
+        isOpen={Boolean(membersWorkspace)}
+        workspace={membersWorkspace}
+        apiClient={apiClient}
+        onClose={() => setMembersWorkspace(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

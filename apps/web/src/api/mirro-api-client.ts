@@ -107,6 +107,7 @@ export class MirroApiClient {
   private readonly tokenStorage: TokenStorage | null;
   private accessToken: string | null = null;
   private refreshPromise: Promise<boolean> | null = null;
+  private guestShareTokens = new Map<string, string>();
 
   constructor(options?: MirroApiClientOptions) {
     this.baseUrl = (options?.baseUrl ?? getDefaultBaseUrl()).replace(/\/+$/, "");
@@ -144,6 +145,35 @@ export class MirroApiClient {
 
   hasAuth(): boolean {
     return Boolean(this.accessToken);
+  }
+
+  /**
+   * Stores a short-lived, board-scoped anonymous share-link JWT without
+   * overwriting an authenticated user's session token in storage.
+   */
+  setShareToken(boardId: string, token: string | null): void {
+    if (token) {
+      this.guestShareTokens.set(boardId, token);
+    } else {
+      this.guestShareTokens.delete(boardId);
+    }
+  }
+
+  getShareToken(boardId: string): string | null {
+    return this.guestShareTokens.get(boardId) ?? null;
+  }
+
+  hasShareTokenForBoard(boardId: string): boolean {
+    return this.guestShareTokens.has(boardId);
+  }
+
+  private resolveGuestTokenForPath(path: string): string | null {
+    const match = /^\/api\/boards\/([^/?]+)/.exec(path);
+    if (!match?.[1]) {
+      return null;
+    }
+    const boardId = decodeURIComponent(match[1]);
+    return this.guestShareTokens.get(boardId) ?? null;
   }
 
   private async attemptRefresh(): Promise<boolean> {
@@ -185,8 +215,13 @@ export class MirroApiClient {
     if (init.body !== undefined && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    if (this.accessToken && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${this.accessToken}`);
+    const guestToken = this.resolveGuestTokenForPath(path);
+    const usingGuestToken = Boolean(guestToken);
+    if (!headers.has("Authorization")) {
+      const tokenToUse = guestToken ?? this.accessToken;
+      if (tokenToUse) {
+        headers.set("Authorization", `Bearer ${tokenToUse}`);
+      }
     }
 
     let response: Response;
@@ -205,7 +240,7 @@ export class MirroApiClient {
       );
     }
 
-    if (response.status === 401 && allowRefresh && !path.startsWith("/api/auth/")) {
+    if (response.status === 401 && allowRefresh && !usingGuestToken && !path.startsWith("/api/auth/")) {
       const refreshed = await this.attemptRefresh();
       if (refreshed) {
         return this.request<T>(path, init, false);
@@ -458,6 +493,44 @@ export class MirroApiClient {
 
   // ---- Workspace & board role management ----
 
+  async listWorkspaceMembers(
+    workspaceId: string,
+    page = 1,
+    limit = 50,
+  ): Promise<{ members: WorkspaceMemberSummary[]; pagination: PaginationMeta }> {
+    return this.request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members${buildQueryString({ page, limit })}`,
+    );
+  }
+
+  async addWorkspaceMember(
+    workspaceId: string,
+    input: { userId?: string; email?: string; roleCodes: WorkspaceRole[] },
+  ): Promise<{ member: WorkspaceMemberSummary }> {
+    return this.request(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateWorkspaceMemberRoles(
+    workspaceId: string,
+    membershipId: string,
+    roleCodes: WorkspaceRole[],
+  ): Promise<{ member: WorkspaceMemberSummary }> {
+    return this.request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}/roles`,
+      { method: "PATCH", body: JSON.stringify({ roleCodes }) },
+    );
+  }
+
+  async removeWorkspaceMember(workspaceId: string, membershipId: string): Promise<void> {
+    return this.request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}`,
+      { method: "DELETE" },
+    );
+  }
+
   async addWorkspaceMemberRoles(
     workspaceId: string,
     membershipId: string,
@@ -477,6 +550,27 @@ export class MirroApiClient {
     return this.request(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}/roles/${encodeURIComponent(roleCode)}`,
       { method: "DELETE" },
+    );
+  }
+
+  async listBoardGrants(
+    boardId: string,
+    page = 1,
+    limit = 50,
+  ): Promise<{ grants: BoardGrantSummary[]; pagination: PaginationMeta }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/grants${buildQueryString({ page, limit })}`,
+    );
+  }
+
+  async updateBoardGrantRoles(
+    boardId: string,
+    grantId: string,
+    roleCodes: BoardRole[],
+  ): Promise<{ grant: BoardGrantSummary }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/grants/${encodeURIComponent(grantId)}/roles`,
+      { method: "PATCH", body: JSON.stringify({ roleCodes }) },
     );
   }
 
@@ -521,6 +615,16 @@ export class MirroApiClient {
 
   // ---- Invitations & share links ----
 
+  async listWorkspaceInvitations(
+    workspaceId: string,
+    page = 1,
+    limit = 50,
+  ): Promise<{ invitations: InvitationSummary[]; pagination: PaginationMeta }> {
+    return this.request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/invitations${buildQueryString({ page, limit })}`,
+    );
+  }
+
   async createWorkspaceInvitation(
     workspaceId: string,
     input: { email: string; roleCode: WorkspaceRole; expiresInHours?: number },
@@ -529,6 +633,23 @@ export class MirroApiClient {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  async revokeWorkspaceInvitation(workspaceId: string, invitationId: string): Promise<void> {
+    return this.request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async listBoardInvitations(
+    boardId: string,
+    page = 1,
+    limit = 50,
+  ): Promise<{ invitations: InvitationSummary[]; pagination: PaginationMeta }> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/invitations${buildQueryString({ page, limit })}`,
+    );
   }
 
   async createBoardInvitation(
@@ -541,11 +662,24 @@ export class MirroApiClient {
     });
   }
 
+  async revokeBoardInvitation(boardId: string, invitationId: string): Promise<void> {
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/invitations/${encodeURIComponent(invitationId)}`,
+      { method: "DELETE" },
+    );
+  }
+
   async listMyInvitations(): Promise<{
     invitations: InvitationSummary[];
     pagination: PaginationMeta;
   }> {
     return this.request("/api/invitations/me");
+  }
+
+  async acceptInvitationById(invitationId: string): Promise<{ invitation: InvitationSummary }> {
+    return this.request(`/api/invitations/${encodeURIComponent(invitationId)}/accept`, {
+      method: "POST",
+    });
   }
 
   async acceptInvitationByToken(token: string): Promise<{ invitation: InvitationSummary }> {

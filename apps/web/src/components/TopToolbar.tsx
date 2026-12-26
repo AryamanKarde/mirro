@@ -41,12 +41,14 @@ export interface TopToolbarProps {
   persistenceStatus: PersistenceStatus;
   persistenceError: string | null;
   storageMode?: "local" | "server";
+  isGuestShare?: boolean;
   realtimeStatus?: RealtimeConnectionStatus;
   realtimeError?: string | null;
   isReadOnly?: boolean;
   readOnlyReason?: string | null;
   collaborators?: readonly CollaboratorState[];
   onOpenBoards?: () => void;
+  onOpenShare?: () => void;
   onRetrySave?: () => void;
   onRenameBoard: (title: string) => void;
   onUndo: () => void;
@@ -213,12 +215,14 @@ function TopToolbarComponent({
   persistenceStatus,
   persistenceError,
   storageMode = "local",
+  isGuestShare = false,
   realtimeStatus = "local",
   realtimeError = null,
   isReadOnly = false,
   readOnlyReason = null,
   collaborators = [],
   onOpenBoards,
+  onOpenShare,
   onRetrySave,
   onRenameBoard,
   onUndo,
@@ -376,6 +380,22 @@ function TopToolbarComponent({
 
         {storageMode === "server" && collaborators.length > 0 && (
           <CollaboratorPresenceBar collaborators={collaborators} />
+        )}
+
+        {isGuestShare && (
+          <span className="guest-share-badge" title="Viewing via board share link">
+            Guest
+          </span>
+        )}
+
+        {onOpenShare && storageMode === "server" && !isGuestShare && (
+          <button
+            type="button"
+            className="board-share-btn"
+            onClick={onOpenShare}
+          >
+            Share
+          </button>
         )}
 
         {onRetrySave &&

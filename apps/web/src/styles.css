@@ -3549,3 +3549,118 @@ body,
   padding: 4px 6px;
   font-size: 11.5px;
 }
+
+/* ===== Sharing, Invitations, and Member/Grant Management ===== */
+.board-share-btn {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid #4f46e5;
+  background: #4f46e5;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.board-share-btn:hover {
+  background: #4338ca;
+}
+.guest-share-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  color: #3730a3;
+  font-size: 11px;
+  font-weight: 600;
+}
+.share-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+.share-visibility-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.share-visibility-card strong {
+  font-size: 13px;
+  color: #0f172a;
+}
+.is-active-chip {
+  border-color: #4f46e5 !important;
+  background: #eef2ff !important;
+  color: #312e81 !important;
+}
+.share-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.share-member-row {
+  padding: 10px 12px;
+}
+.share-member-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.share-email {
+  font-weight: 400;
+  color: #64748b;
+  font-size: 11.5px;
+}
+.share-link-form {
+  flex-wrap: wrap;
+}
+.server-max-uses-input {
+  max-width: 145px;
+}
+.one-time-token-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #78350f;
+}
+.one-time-token-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+.one-time-token-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.one-time-token-row {
+  display: flex;
+  gap: 8px;
+}
+.one-time-token-input {
+  flex: 1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  background: #fff;
+}
+.accept-invite-modal {
+  max-width: 440px;
+  width: min(92vw, 440px);
+}
+.accept-invite-actions {
+  margin-top: 16px;
+}

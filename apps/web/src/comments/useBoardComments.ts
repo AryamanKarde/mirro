@@ -58,7 +58,15 @@ export function useBoardComments({ apiClient, boardId, enabled }: UseBoardCommen
   );
 
   useEffect(() => {
-    void refresh();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) {
+        void refresh();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [refresh]);
 
   const createComment = useCallback(
