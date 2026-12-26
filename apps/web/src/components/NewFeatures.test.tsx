@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BOARD_TEMPLATES } from "@mirro/canvas-engine";
 import { OfflineBanner } from "./OfflineBanner.js";
+import { TopToolbar } from "./TopToolbar.js";
 import { TemplatePickerModal } from "./TemplatePickerModal.js";
 import { ExportModal } from "./ExportModal.js";
 import { HistoryPanel } from "./HistoryPanel.js";
@@ -71,6 +72,88 @@ describe("New UI features (Templates, Exports, Offline, History, Comments)", () 
       />,
     );
     expect(offlineHtml).toContain("No internet connection.");
+  });
+
+  it("avoids duplicate status pills in TopToolbar when networkStatus matches the badge", () => {
+    const baseProps = {
+      boardTitle: "Sprint Board",
+      objectCount: 3,
+      snapEnabled: true,
+      isMiniMapOpen: false,
+      isShortcutsOpen: false,
+      canUndo: false,
+      canRedo: false,
+      undoLabel: null,
+      redoLabel: null,
+      persistenceStatus: "offline" as const,
+      persistenceError: null,
+      storageMode: "server" as const,
+      onRenameBoard: vi.fn(),
+      onUndo: vi.fn(),
+      onRedo: vi.fn(),
+      onToggleSnap: vi.fn(),
+      onToggleMiniMap: vi.fn(),
+      onToggleShortcuts: vi.fn(),
+      onFitToContent: vi.fn(),
+      onSelectAll: vi.fn(),
+      onExportBoard: vi.fn(),
+      onImportBoardFile: vi.fn(),
+      onLoadSampleBoard: vi.fn(),
+      onClearBoard: vi.fn(),
+    };
+
+    const dedupedOfflineHtml = renderToStaticMarkup(
+      <TopToolbar
+        {...baseProps}
+        realtimeStatus="offline"
+        networkStatus={{
+          browserOnline: false,
+          status: "offline",
+          label: "Offline",
+          detail: "No internet connection.",
+        }}
+      />,
+    );
+    expect(dedupedOfflineHtml).not.toContain("local-badge");
+    expect(dedupedOfflineHtml).toContain("network-pill is-offline");
+
+    const dedupedConnectingHtml = renderToStaticMarkup(
+      <TopToolbar
+        {...baseProps}
+        persistenceStatus="saved"
+        realtimeStatus="connecting"
+        networkStatus={{
+          browserOnline: true,
+          status: "reconnecting",
+          label: "Reconnecting…",
+          detail: "Reconnecting…",
+        }}
+      />,
+    );
+    expect(dedupedConnectingHtml).not.toContain("local-badge");
+    expect(dedupedConnectingHtml).toContain("network-pill is-reconnecting");
+
+    const distinctErrorHtml = renderToStaticMarkup(
+      <TopToolbar
+        {...baseProps}
+        realtimeStatus="error"
+        networkStatus={{
+          browserOnline: true,
+          status: "offline",
+          label: "Offline",
+          detail: "Disconnected.",
+        }}
+      />,
+    );
+    expect(distinctErrorHtml).toContain("local-badge");
+    expect(distinctErrorHtml).toContain("Sync error");
+    expect(distinctErrorHtml).toContain("network-pill is-offline");
+
+    const withoutNetworkStatusHtml = renderToStaticMarkup(
+      <TopToolbar {...baseProps} realtimeStatus="offline" />,
+    );
+    expect(withoutNetworkStatusHtml).toContain("local-badge");
+    expect(withoutNetworkStatusHtml).toContain("Offline");
   });
 
   it("renders HistoryPanel local mode fallback and CommentsPanel thread view", () => {

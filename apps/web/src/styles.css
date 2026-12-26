@@ -703,9 +703,14 @@ body,
 }
 
 .hud-top-left {
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: min(460px, 60vw);
+  max-width: min(760px, 100%);
   padding-left: 7px;
+}
+
+.hud-top-right {
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -778,6 +783,7 @@ body,
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
@@ -881,6 +887,7 @@ body,
 .board-menu-wrap {
   position: relative;
   display: inline-flex;
+  flex-shrink: 0;
 }
 
 .board-menu-popover {
@@ -1653,6 +1660,7 @@ body,
 /* Buttons & Tooltips */
 .tool-button {
   position: relative;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2170,13 +2178,21 @@ body,
 /* ---- Server Boards & Persistence Controls ---- */
 .board-nav-btn,
 .board-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-secondary);
   border-radius: var(--radius-sm);
-  padding: 3px 8px;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 .board-nav-btn:hover,
@@ -2980,6 +2996,7 @@ body,
 
 /* ===== Online/Offline Network Pill & Banner ===== */
 .network-pill {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3552,19 +3569,29 @@ body,
 
 /* ===== Sharing, Invitations, and Member/Grant Management ===== */
 .board-share-btn {
-  padding: 5px 12px;
-  border-radius: 8px;
-  border: 1px solid #4f46e5;
-  background: #4f46e5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--accent);
   color: #fff;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 .board-share-btn:hover {
-  background: #4338ca;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 .guest-share-badge {
+  flex-shrink: 0;
   padding: 2px 8px;
   border-radius: 999px;
   background: #eef2ff;
@@ -3572,6 +3599,7 @@ body,
   color: #3730a3;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .share-modal-body {
   display: flex;

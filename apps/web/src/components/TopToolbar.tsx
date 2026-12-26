@@ -255,6 +255,11 @@ function TopToolbarComponent({
       ? getRealtimeBadge(realtimeStatus, realtimeError, isReadOnly, readOnlyReason)
       : getPersistenceBadge(persistenceStatus, persistenceError, storageMode);
 
+  const isDuplicateNetworkBadge =
+    networkStatus !== undefined &&
+    (badge.label === networkStatus.label ||
+      (networkStatus.status === "reconnecting" && badge.label === "Connecting…"));
+
   const closeMenu = () => {
     setMenuOpen(false);
     setConfirmClear(false);
@@ -358,13 +363,15 @@ function TopToolbarComponent({
           </button>
         )}
 
-        <span
-          className={`local-badge ${badge.className}`}
-          title={badge.title}
-          aria-live="polite"
-        >
-          {badge.label}
-        </span>
+        {!isDuplicateNetworkBadge && (
+          <span
+            className={`local-badge ${badge.className}`}
+            title={badge.title}
+            aria-live="polite"
+          >
+            {badge.label}
+          </span>
+        )}
 
         {networkStatus && (
           <span
