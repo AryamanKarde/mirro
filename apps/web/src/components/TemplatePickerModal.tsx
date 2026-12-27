@@ -5,6 +5,7 @@ import { CloseIcon } from "./Icons.js";
 export interface TemplatePickerModalProps {
   isOpen: boolean;
   isServerBoard: boolean;
+  canApplyToCurrentBoard?: boolean;
   onClose: () => void;
   onApplyTemplate: (templateId: BoardTemplateId, mode: "append" | "replace") => void;
   onCreateBoardFromTemplate?: (template: BoardTemplateSummary) => void;
@@ -103,6 +104,7 @@ function TemplatePreviewSvg({ id, accent }: { id: BoardTemplateId; accent: strin
 export function TemplatePickerModal({
   isOpen,
   isServerBoard,
+  canApplyToCurrentBoard = true,
   onClose,
   onApplyTemplate,
   onCreateBoardFromTemplate,
@@ -160,7 +162,9 @@ export function TemplatePickerModal({
                   <button
                     type="button"
                     className="server-btn-primary"
+                    disabled={!canApplyToCurrentBoard}
                     onClick={() => {
+                      if (!canApplyToCurrentBoard) return;
                       onApplyTemplate(template.id, "append");
                       onClose();
                     }}

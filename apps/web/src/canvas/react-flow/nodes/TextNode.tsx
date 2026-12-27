@@ -67,6 +67,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
   const { object } = data;
   const {
     isSelectMode,
+    isReadOnly,
     onObjectPointerDown,
     onObjectContextMenu,
     onStartEdit,
@@ -106,7 +107,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
       }}
       onDragStart={(event) => event.preventDefault()}
       onDoubleClick={(event) => {
-        if (!isSelectMode || isLocked) return;
+        if (!isSelectMode || isReadOnly || isLocked) return;
         event.stopPropagation();
         onStartEdit(object.id);
       }}

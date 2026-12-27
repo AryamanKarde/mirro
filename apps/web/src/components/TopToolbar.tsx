@@ -45,6 +45,7 @@ export interface TopToolbarProps {
   realtimeStatus?: RealtimeConnectionStatus;
   realtimeError?: string | null;
   isReadOnly?: boolean;
+  canExport?: boolean;
   readOnlyReason?: string | null;
   collaborators?: readonly CollaboratorState[];
   onOpenBoards?: () => void;
@@ -219,6 +220,7 @@ function TopToolbarComponent({
   realtimeStatus = "local",
   realtimeError = null,
   isReadOnly = false,
+  canExport = true,
   readOnlyReason = null,
   collaborators = [],
   onOpenBoards,
@@ -336,7 +338,7 @@ function TopToolbarComponent({
           M
         </span>
 
-        {isEditingTitle ? (
+        {isEditingTitle && !isReadOnly ? (
           <input
             ref={titleInputRef}
             type="text"
@@ -348,6 +350,14 @@ function TopToolbarComponent({
             onBlur={commitTitle}
             onKeyDown={handleTitleKeyDown}
           />
+        ) : isReadOnly ? (
+          <span
+            className="board-title-readonly"
+            title={readOnlyReason ?? "Read-only board title"}
+            aria-label={`Board title: ${boardTitle}`}
+          >
+            <span className="board-title">{boardTitle}</span>
+          </span>
         ) : (
           <button
             type="button"
@@ -436,7 +446,7 @@ function TopToolbarComponent({
           shortcut={["Ctrl", "Z"]}
           placement="bottom"
           className="tool-button-sm"
-          disabled={!canUndo}
+          disabled={isReadOnly || !canUndo}
           onClick={onUndo}
         >
           <UndoIcon />
@@ -447,7 +457,7 @@ function TopToolbarComponent({
           shortcut={["Ctrl", "Shift", "Z"]}
           placement="bottom"
           className="tool-button-sm"
-          disabled={!canRedo}
+          disabled={isReadOnly || !canRedo}
           onClick={onRedo}
         >
           <RedoIcon />
@@ -520,6 +530,7 @@ function TopToolbarComponent({
                 type="button"
                 role="menuitem"
                 className="dropdown-item"
+                disabled={!canExport}
                 onClick={() => {
                   onExportBoard();
                   closeMenu();
@@ -534,6 +545,7 @@ function TopToolbarComponent({
                 type="button"
                 role="menuitem"
                 className="dropdown-item"
+                disabled={isReadOnly}
                 onClick={() => {
                   closeMenu();
                   fileInputRef.current?.click();
@@ -550,6 +562,7 @@ function TopToolbarComponent({
                   type="button"
                   role="menuitem"
                   className="dropdown-item"
+                  disabled={isReadOnly && storageMode !== "server"}
                   onClick={() => {
                     onOpenTemplates();
                     closeMenu();
@@ -565,6 +578,7 @@ function TopToolbarComponent({
                 type="button"
                 role="menuitem"
                 className="dropdown-item"
+                disabled={isReadOnly}
                 onClick={() => {
                   onLoadSampleBoard();
                   closeMenu();
@@ -578,7 +592,7 @@ function TopToolbarComponent({
               <button
                 type="button"
                 role="menuitem"
-                disabled={objectCount === 0}
+                disabled={isReadOnly || objectCount === 0}
                 className={`dropdown-item ${confirmClear ? "is-danger-confirm" : "is-danger"}`}
                 onClick={() => {
                   if (!confirmClear) {

@@ -46,6 +46,7 @@ export interface ContextMenuProps {
   menu: ContextMenuState | null;
   selectedObjects: readonly BoardObject[];
   lockState: SelectionLockState;
+  isReadOnly?: boolean;
   hasClipboard: boolean;
   totalObjects: number;
   gridMode: GridMode;
@@ -85,6 +86,7 @@ export function ContextMenu({
   menu,
   selectedObjects,
   lockState,
+  isReadOnly = false,
   hasClipboard,
   totalObjects,
   gridMode,
@@ -189,11 +191,12 @@ export function ContextMenu({
   const allLocked = lockState === "all";
   const single = selectedObjects.length === 1 ? (selectedObjects[0] ?? null) : null;
   const canEditSingle =
+    !isReadOnly &&
     single !== null &&
     !single.locked &&
     (single.type === "sticky_note" || single.type === "text" || single.type === "shape" || single.type === "frame");
   const isMulti = selectedObjects.length >= 2;
-  const canDistribute = selectedObjects.length >= 3 && !allLocked;
+  const canDistribute = !isReadOnly && selectedObjects.length >= 3 && !allLocked;
 
   const runAction = (fn: () => void) => {
     fn();
@@ -271,6 +274,7 @@ export function ContextMenu({
           <button
             type="button"
             role="menuitem"
+            disabled={isReadOnly}
             className="dropdown-item"
             onClick={() => runAction(onDuplicate)}
           >
@@ -283,7 +287,7 @@ export function ContextMenu({
           <button
             type="button"
             role="menuitem"
-            disabled={!hasClipboard}
+            disabled={isReadOnly || !hasClipboard}
             className="dropdown-item"
             onClick={() => runAction(onPaste)}
           >
@@ -295,7 +299,9 @@ export function ContextMenu({
 
           <div
             className="context-submenu-wrap"
-            onMouseEnter={() => setOpenSubmenu("arrange")}
+            onMouseEnter={() => {
+              if (!isReadOnly && !allLocked) setOpenSubmenu("arrange");
+            }}
             onMouseLeave={() => setOpenSubmenu((cur) => (cur === "arrange" ? null : cur))}
           >
             <button
@@ -303,10 +309,10 @@ export function ContextMenu({
               role="menuitem"
               aria-haspopup="menu"
               aria-expanded={openSubmenu === "arrange"}
-              disabled={allLocked}
+              disabled={isReadOnly || allLocked}
               className="dropdown-item"
               onKeyDown={(event) => {
-                if (event.key === "ArrowRight") {
+                if (event.key === "ArrowRight" && !isReadOnly && !allLocked) {
                   event.preventDefault();
                   setOpenSubmenu("arrange");
                 }
@@ -380,7 +386,9 @@ export function ContextMenu({
           {isMulti && (
             <div
               className="context-submenu-wrap"
-              onMouseEnter={() => setOpenSubmenu("align")}
+              onMouseEnter={() => {
+                if (!isReadOnly && !allLocked) setOpenSubmenu("align");
+              }}
               onMouseLeave={() => setOpenSubmenu((cur) => (cur === "align" ? null : cur))}
             >
               <button
@@ -388,10 +396,10 @@ export function ContextMenu({
                 role="menuitem"
                 aria-haspopup="menu"
                 aria-expanded={openSubmenu === "align"}
-                disabled={allLocked}
+                disabled={isReadOnly || allLocked}
                 className="dropdown-item"
                 onKeyDown={(event) => {
-                  if (event.key === "ArrowRight") {
+                  if (event.key === "ArrowRight" && !isReadOnly && !allLocked) {
                     event.preventDefault();
                     setOpenSubmenu("align");
                   }
@@ -464,6 +472,7 @@ export function ContextMenu({
           <button
             type="button"
             role="menuitem"
+            disabled={isReadOnly}
             className="dropdown-item"
             onClick={() => runAction(onToggleLock)}
           >
@@ -478,7 +487,7 @@ export function ContextMenu({
           <button
             type="button"
             role="menuitem"
-            disabled={allLocked}
+            disabled={isReadOnly || allLocked}
             className="dropdown-item is-danger"
             onClick={() => runAction(onDelete)}
           >
@@ -493,7 +502,9 @@ export function ContextMenu({
         <>
           <div
             className="context-submenu-wrap"
-            onMouseEnter={() => setOpenSubmenu("add")}
+            onMouseEnter={() => {
+              if (!isReadOnly) setOpenSubmenu("add");
+            }}
             onMouseLeave={() => setOpenSubmenu((cur) => (cur === "add" ? null : cur))}
           >
             <button
@@ -501,9 +512,10 @@ export function ContextMenu({
               role="menuitem"
               aria-haspopup="menu"
               aria-expanded={openSubmenu === "add"}
+              disabled={isReadOnly}
               className="dropdown-item"
               onKeyDown={(event) => {
-                if (event.key === "ArrowRight") {
+                if (event.key === "ArrowRight" && !isReadOnly) {
                   event.preventDefault();
                   setOpenSubmenu("add");
                 }
@@ -569,7 +581,7 @@ export function ContextMenu({
           <button
             type="button"
             role="menuitem"
-            disabled={!hasClipboard}
+            disabled={isReadOnly || !hasClipboard}
             className="dropdown-item"
             onClick={() => runAction(onPaste)}
           >
@@ -631,7 +643,7 @@ export function ContextMenu({
             </span>
           </button>
 
-          {totalObjects > 0 && (
+          {totalObjects > 0 && !isReadOnly && (
             <>
               <div className="dropdown-divider" role="separator" />
               <button

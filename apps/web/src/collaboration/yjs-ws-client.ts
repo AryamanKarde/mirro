@@ -157,8 +157,8 @@ export class YjsWsClient {
   private hasOfflineEdits = false;
   private snapshot: CollaborationSnapshot = {
     status: "connecting",
-    canEdit: true,
-    canComment: true,
+    canEdit: false,
+    canComment: false,
     readOnlyReason: null,
     selfUser: null,
     collaborators: [],
@@ -172,18 +172,20 @@ export class YjsWsClient {
       return;
     }
 
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.snapshot.status !== "unauthorized") {
-      if (this.snapshot.canEdit) {
-        const encoder = encoding.createEncoder();
-        encoding.writeVarUint(encoder, WS_MESSAGE_TYPE.SYNC);
-        syncProtocol.writeUpdate(encoder, update);
-        this.ws.send(encoding.toUint8Array(encoder));
-        this.updateSnapshot({ status: "syncing" });
-      }
+    if (!this.snapshot.canEdit) {
       return;
     }
 
-    // Offline or reconnecting: persist local CRDT delta as recovery draft for merge on reconnect.
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.snapshot.status !== "unauthorized") {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, WS_MESSAGE_TYPE.SYNC);
+      syncProtocol.writeUpdate(encoder, update);
+      this.ws.send(encoding.toUint8Array(encoder));
+      this.updateSnapshot({ status: "syncing" });
+      return;
+    }
+
+    // Offline or reconnecting (editors only): persist local CRDT delta for merge on reconnect.
     this.hasOfflineEdits = true;
     this.saveOfflineDraft();
   };
@@ -561,6 +563,10 @@ export class YjsWsClient {
   private handleMetaMessage(message: RealtimeMetaMessage): void {
     switch (message.type) {
       case "connection_ready":
+        if (!message.canEdit) {
+          this.hasOfflineEdits = false;
+          this.clearOfflineDraft();
+        }
         this.updateSnapshot({
           selfUser: message.user,
           canEdit: message.canEdit,
@@ -583,10 +589,15 @@ export class YjsWsClient {
         });
         break;
       case "permission_changed":
+        if (!message.canEdit) {
+          this.hasOfflineEdits = false;
+          this.clearOfflineDraft();
+        }
         this.updateSnapshot({
           canEdit: message.canEdit,
           canComment: message.canComment,
           readOnlyReason: message.readOnlyReason ?? null,
+          ...(!message.canEdit && this.snapshot.status === "syncing" ? { status: "connected" } : {}),
         });
         break;
       case "version_restored":
@@ -596,14 +607,24 @@ export class YjsWsClient {
         });
         this.onVersionRestored?.(message.version, message.restoredFromVersion);
         break;
-      case "error":
+      case "error": {
+        const isReadOnlyError = message.code === "READ_ONLY" || message.code === "BOARD_ARCHIVED";
+        if (isReadOnlyError) {
+          this.hasOfflineEdits = false;
+          this.clearOfflineDraft();
+        }
         this.updateSnapshot({
           error: message.message,
-          ...(message.code === "READ_ONLY" || message.code === "BOARD_ARCHIVED"
-            ? { canEdit: false, readOnlyReason: message.message }
+          ...(isReadOnlyError
+            ? {
+                canEdit: false,
+                readOnlyReason: message.message,
+                ...(this.snapshot.status === "syncing" ? { status: "connected" } : {}),
+              }
             : {}),
         });
         break;
+      }
     }
   }
 

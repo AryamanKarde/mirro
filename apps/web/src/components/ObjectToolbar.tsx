@@ -63,6 +63,7 @@ import { TooltipButton } from "./TooltipButton.js";
 export interface ObjectToolbarProps {
   selectedObjects: readonly BoardObject[];
   lockState: SelectionLockState;
+  isReadOnly?: boolean;
   transientStore: BoardTransientStore;
   onUpdate: (id: string, patch: BoardObjectPatch) => void;
   onAlign: (direction: AlignDirection) => void;
@@ -340,6 +341,7 @@ function ArrowStylePopover({
 function ObjectToolbarComponent({
   selectedObjects,
   lockState,
+  isReadOnly = false,
   transientStore,
   onUpdate,
   onAlign,
@@ -478,6 +480,49 @@ function ObjectToolbarComponent({
       top = TOOLBAR_TOP_SAFE;
       popoverPlacement = "bottom";
     }
+  }
+
+  if (isReadOnly) {
+    return (
+      <div
+        ref={toolbarRef}
+        className={`hud-panel hud-context-bar ${isInteracting ? "is-hidden-interacting" : ""}`}
+        style={{
+          left: clampedLeft,
+          top,
+          maxWidth: maxToolbarWidth,
+        }}
+        role="toolbar"
+        aria-label={isMulti ? "Selected objects actions (read-only)" : "Selected object actions (read-only)"}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <span className="selection-count-badge">
+          {isMulti ? `${selectedObjects.length} selected · Read-only` : "Read-only"}
+        </span>
+        <span className="toolbar-divider" aria-hidden="true" />
+        <div className="style-group is-tight" role="group" aria-label="Object actions">
+          {object && onAddCommentForObject && (
+            <TooltipButton
+              label="Add comment"
+              placement={popoverPlacement}
+              className="tool-button-sm"
+              onClick={() => onAddCommentForObject(object)}
+            >
+              <CommentIcon />
+            </TooltipButton>
+          )}
+          <TooltipButton
+            label="Copy"
+            shortcut={["Ctrl", "C"]}
+            placement={popoverPlacement}
+            className="tool-button-sm"
+            onClick={onCopy}
+          >
+            <CopyIcon />
+          </TooltipButton>
+        </div>
+      </div>
+    );
   }
 
   return (

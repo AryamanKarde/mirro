@@ -60,6 +60,8 @@ export interface BoardCanvasProps {
   isSpacePressed?: boolean;
   selectedObjectIds?: readonly string[];
   editingObjectId?: string | null;
+  isReadOnly?: boolean;
+  canComment?: boolean;
   collaborators?: readonly CollaboratorState[];
   transientStore?: BoardTransientStore;
   viewportRef?: RefObject<BoardViewportHandle | null>;

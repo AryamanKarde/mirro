@@ -160,6 +160,8 @@ function ReactFlowBoardInner({
   isSpacePressed = false,
   selectedObjectIds = EMPTY_SELECTION,
   editingObjectId = null,
+  isReadOnly = false,
+  canComment = true,
   collaborators = EMPTY_COLLABORATORS,
   transientStore,
   viewportRef,
@@ -906,22 +908,29 @@ function ReactFlowBoardInner({
 
   const isHandPanActive = toolMode === "hand" || isSpacePressed;
   const isCommentMode = toolMode === "comment" && !isSpacePressed;
-  const isCreateOverlayActive = (isCreationTool(toolMode) || isCommentMode) && !isSpacePressed;
+  const isCreateOverlayActive =
+    ((!isReadOnly && isCreationTool(toolMode)) || (isCommentMode && canComment)) && !isSpacePressed;
   const isSelectMode = toolMode === "select" && !isSpacePressed;
 
   const handleCommitObject = useCallback(
     (id: string, patch: BoardObjectPatch) => {
+      if (isReadOnly) {
+        return;
+      }
       if (onUpdateObject) {
         onUpdateObject(id, patch);
       } else {
         store.updateObject(id, { ...patch, updatedAt: new Date().toISOString() });
       }
     },
-    [onUpdateObject, store],
+    [isReadOnly, onUpdateObject, store],
   );
 
   const handleStartEdit = useCallback(
     (id: string) => {
+      if (isReadOnly) {
+        return;
+      }
       const target = store.getObjectById(id);
       if (!target || target.locked) {
         return;
@@ -930,7 +939,7 @@ function ReactFlowBoardInner({
       onSelectedObjectIdsChange?.([id]);
       onEditingObjectIdChange?.(id);
     },
-    [clearTransientInteractions, onEditingObjectIdChange, onSelectedObjectIdsChange, store],
+    [clearTransientInteractions, isReadOnly, onEditingObjectIdChange, onSelectedObjectIdsChange, store],
   );
 
   const handleFinishEdit = useCallback(() => {
@@ -974,10 +983,12 @@ function ReactFlowBoardInner({
         onSelectedObjectIdsChange?.([id]);
       }
 
-      const unlockedDragIds = dragIds.filter((candidateId) => {
-        const obj = store.getObjectById(candidateId);
-        return Boolean(obj && !obj.locked);
-      });
+      const unlockedDragIds = isReadOnly
+        ? []
+        : dragIds.filter((candidateId) => {
+            const obj = store.getObjectById(candidateId);
+            return Boolean(obj && !obj.locked);
+          });
 
       const startWorld = screenToWorld(localPoint, currentViewportRef.current);
       const nextDrag: DragPreviewState = {
@@ -989,7 +1000,7 @@ function ReactFlowBoardInner({
         hasMoved: false,
         isShiftClick: isShift,
         clickedId: id,
-        clickedLocked: Boolean(target.locked),
+        clickedLocked: isReadOnly || Boolean(target.locked),
       };
 
       dragPreviewRef.current = nextDrag;
@@ -997,6 +1008,7 @@ function ReactFlowBoardInner({
     },
     [
       editingObjectId,
+      isReadOnly,
       isSelectMode,
       onEditingObjectIdChange,
       onSelectedObjectIdsChange,
@@ -1007,7 +1019,7 @@ function ReactFlowBoardInner({
 
   const handleStartBoxResize = useCallback(
     (objectId: string, handle: ResizeHandle, event: ReactPointerEvent) => {
-      if (!isSelectMode || event.button !== 0) {
+      if (isReadOnly || !isSelectMode || event.button !== 0) {
         return;
       }
       const target = store.getObjectById(objectId);
@@ -1036,12 +1048,12 @@ function ReactFlowBoardInner({
       resizePreviewRef.current = nextResize;
       setResizePreview(nextResize);
     },
-    [isSelectMode, store, toLocalPoint],
+    [isReadOnly, isSelectMode, store, toLocalPoint],
   );
 
   const handleStartConnectorResize = useCallback(
     (objectId: string, handle: ConnectorEndpointHandle, event: ReactPointerEvent) => {
-      if (!isSelectMode || event.button !== 0) {
+      if (isReadOnly || !isSelectMode || event.button !== 0) {
         return;
       }
       const target = store.getObjectById(objectId);
@@ -1091,7 +1103,7 @@ function ReactFlowBoardInner({
       resizePreviewRef.current = nextResize;
       setResizePreview(nextResize);
     },
-    [isSelectMode, store, toLocalPoint],
+    [isReadOnly, isSelectMode, store, toLocalPoint],
   );
 
   const handleContainerPointerDownCapture = useCallback(
@@ -1194,6 +1206,7 @@ function ReactFlowBoardInner({
     () => ({
       interactionStore,
       isSelectMode,
+      isReadOnly,
       onObjectPointerDown: handleObjectPointerDown,
       onObjectContextMenu: handleObjectContextMenu,
       onStartEdit: handleStartEdit,
@@ -1207,6 +1220,7 @@ function ReactFlowBoardInner({
       handleObjectPointerDown,
       handleStartEdit,
       interactionStore,
+      isReadOnly,
       isSelectMode,
     ],
   );
@@ -1217,6 +1231,9 @@ function ReactFlowBoardInner({
         return;
       }
       if (toolMode === "comment") {
+        if (!canComment) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         const localPoint = toLocalPoint(event.clientX, event.clientY);
@@ -1225,7 +1242,7 @@ function ReactFlowBoardInner({
         }
         return;
       }
-      if (!isCreationTool(toolMode)) {
+      if (isReadOnly || !isCreationTool(toolMode)) {
         return;
       }
       event.preventDefault();
@@ -1266,7 +1283,7 @@ function ReactFlowBoardInner({
 
       setDragCreation({ toolMode, startWorld: rawStartWorld, currentWorld: rawStartWorld, viewport });
     },
-    [onPlaceCommentPin, store, toLocalPoint, toolMode, updateHoveredAttachment],
+    [canComment, isReadOnly, onPlaceCommentPin, store, toLocalPoint, toolMode, updateHoveredAttachment],
   );
 
   const handleCreatePointerMove = useCallback(
@@ -1353,7 +1370,7 @@ function ReactFlowBoardInner({
         createHoverRafRef.current = null;
       }
       pendingCreateMoveRef.current = null;
-      if (!dragCreation || !isCreationTool(toolMode) || dragCreation.toolMode !== toolMode) {
+      if (isReadOnly || !dragCreation || !isCreationTool(toolMode) || dragCreation.toolMode !== toolMode) {
         return;
       }
       event.stopPropagation();
@@ -1402,7 +1419,7 @@ function ReactFlowBoardInner({
         }
       }
     },
-    [dragCreation, onObjectCreated, store, toLocalPoint, toolMode, triggerAttachPulse],
+    [dragCreation, isReadOnly, onObjectCreated, store, toLocalPoint, toolMode, triggerAttachPulse],
   );
 
   const gridMetrics = useMemo(
@@ -1455,7 +1472,7 @@ function ReactFlowBoardInner({
     <BoardInteractionContext.Provider value={interactionValue}>
       <div
         ref={containerRef}
-        className={`canvas-container ${cursorClass} ${isSelectMode ? "is-select-mode" : ""} ${dragPreview?.hasMoved ? "is-dragging-object" : ""}`}
+        className={`canvas-container ${cursorClass} ${isSelectMode ? "is-select-mode" : ""} ${isReadOnly ? "is-readonly-canvas" : ""} ${dragPreview?.hasMoved ? "is-dragging-object" : ""}`}
         style={activeResizeCursor ? { cursor: activeResizeCursor } : undefined}
         onPointerDownCapture={handleContainerPointerDownCapture}
         onPointerMove={handleCursorPointerMove}
@@ -1562,6 +1579,7 @@ function ReactFlowBoardInner({
           editingObjectId={editingObjectId}
           transientStore={transientStore}
           isSelectMode={isSelectMode}
+          isReadOnly={isReadOnly}
           dragPreview={dragPreview}
           resizePreview={resizePreview}
           marqueePreview={marqueePreview}

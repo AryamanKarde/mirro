@@ -80,6 +80,7 @@ function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
   const { object } = data;
   const {
     isSelectMode,
+    isReadOnly,
     onObjectPointerDown,
     onObjectContextMenu,
     onStartEdit,
@@ -119,7 +120,7 @@ function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
       }}
       onDragStart={(event) => event.preventDefault()}
       onDoubleClick={(event) => {
-        if (!isSelectMode || isLocked) return;
+        if (!isSelectMode || isReadOnly || isLocked) return;
         event.stopPropagation();
         onStartEdit(object.id);
       }}

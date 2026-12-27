@@ -116,7 +116,8 @@ body,
   cursor: grabbing;
 }
 
-.is-interactive.is-locked {
+.is-interactive.is-locked,
+.is-readonly-canvas .is-interactive {
   cursor: default;
 }
 
@@ -728,7 +729,8 @@ body,
   letter-spacing: -0.03em;
 }
 
-.board-title-button {
+.board-title-button,
+.board-title-readonly {
   display: inline-flex;
   align-items: center;
   min-width: 0;
@@ -737,6 +739,9 @@ body,
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
+}
+
+.board-title-button {
   cursor: pointer;
   transition:
     background-color 120ms ease,

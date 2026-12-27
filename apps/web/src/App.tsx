@@ -48,7 +48,7 @@ import type {
 import type { BoardClipboardState } from "./canvas/interaction-state.js";
 import { cloneForClipboard, getPasteOffset } from "./canvas/interaction-state.js";
 import type { ShortcutAction } from "./canvas/interactions.js";
-import { cycleGridMode, getNudgeDelta } from "./canvas/interactions.js";
+import { cycleGridMode, getNudgeDelta, isCreationTool } from "./canvas/interactions.js";
 import { ReactFlowBoard } from "./canvas/react-flow/ReactFlowBoard.js";
 import { CommentPinsOverlay } from "./canvas/react-flow/CommentPinsOverlay.js";
 import { SAMPLE_BOARD_OBJECTS } from "./canvas/sample-board.js";
@@ -466,39 +466,6 @@ function BoardSessionView({
     onNotify: showToast,
   });
 
-  // Load effective AI permissions for the active server board (UI convenience only; server enforces).
-  useEffect(() => {
-    if (!activeServerBoardId || !DEFAULT_API_CLIENT.hasAuth()) {
-      return;
-    }
-    let cancelled = false;
-    void DEFAULT_API_CLIENT.getBoardAccess(activeServerBoardId).then(
-      ({ access }) => {
-        if (cancelled) return;
-        const permSet = new Set(access.effectivePermissions);
-        setBoardCapabilities({
-          canGenerateAi: !access.isArchived && !access.isShareLink && permSet.has("ai.generate"),
-          canApplyAi: !access.isArchived && !access.isShareLink && permSet.has("ai.apply"),
-          canExport: permSet.has("board.export"),
-          canRestoreVersion: !access.isArchived && !access.isShareLink && permSet.has("board.update"),
-        });
-      },
-      () => {
-        if (!cancelled) {
-          setBoardCapabilities({
-            canGenerateAi: false,
-            canApplyAi: false,
-            canExport: false,
-            canRestoreVersion: false,
-          });
-        }
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [activeServerBoardId]);
-
   const handleToggleAiPanel = useCallback(() => {
     setIsAiPanelOpen((open) => {
       if (!open) {
@@ -559,12 +526,67 @@ function BoardSessionView({
     onVersionRestored: handleVersionRestored,
   });
   const collabSnapshot = collaboration.snapshot;
+  const isReadOnly = Boolean(activeServerBoardId) && !collabSnapshot.canEdit;
+  const canCommentOnCanvas = !activeServerBoardId || (!isGuestShare && collabSnapshot.canComment);
   const networkStatus = useNetworkStatus(Boolean(activeServerBoardId), collabSnapshot.status);
   const boardComments = useBoardComments({
     apiClient: DEFAULT_API_CLIENT,
     boardId: activeServerBoardId,
     enabled: Boolean(activeServerBoardId && serverBoardHydrated && !isGuestShare),
   });
+
+  // Load and refresh effective capabilities (AI, export, restore) whenever the board
+  // or live collaboration permissions change (UI convenience only; server enforces).
+  useEffect(() => {
+    if (!activeServerBoardId || !DEFAULT_API_CLIENT.hasAuth()) {
+      return;
+    }
+    let cancelled = false;
+    void DEFAULT_API_CLIENT.getBoardAccess(activeServerBoardId).then(
+      ({ access }) => {
+        if (cancelled) return;
+        const permSet = new Set(access.effectivePermissions);
+        setBoardCapabilities({
+          canGenerateAi: !access.isArchived && !access.isShareLink && permSet.has("ai.generate"),
+          canApplyAi: !access.isArchived && !access.isShareLink && permSet.has("ai.apply"),
+          canExport: permSet.has("board.export"),
+          canRestoreVersion: !access.isArchived && !access.isShareLink && permSet.has("board.update"),
+        });
+      },
+      () => {
+        if (!cancelled) {
+          setBoardCapabilities({
+            canGenerateAi: false,
+            canApplyAi: false,
+            canExport: false,
+            canRestoreVersion: false,
+          });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeServerBoardId,
+    collabSnapshot.canEdit,
+    collabSnapshot.canComment,
+    collabSnapshot.readOnlyReason,
+  ]);
+
+  // Exit in-flight canvas gestures immediately when entering read-only mode.
+  useEffect(() => {
+    if (!isReadOnly) {
+      return;
+    }
+    viewportRef.current?.cancelInteraction?.();
+  }, [isReadOnly]);
+
+  const effectiveEditingObjectId = isReadOnly ? null : editingObjectId;
+  const effectiveToolMode: ToolMode =
+    (isReadOnly && isCreationTool(toolMode)) || (toolMode === "comment" && !canCommentOnCanvas)
+      ? "select"
+      : toolMode;
 
   // Load board metadata & authorize before opening the live Yjs WebSocket session.
   useEffect(() => {
@@ -678,6 +700,9 @@ function BoardSessionView({
 
   const handleRenameBoard = useCallback(
     (title: string) => {
+      if (isReadOnly) {
+        return;
+      }
       history.transaction(
         "Rename board",
         () => {
@@ -686,26 +711,35 @@ function BoardSessionView({
         { coalesceKey: "meta:title" },
       );
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleUndo = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const undone = history.undo();
     if (undone !== null) {
       setEditingObjectId(null);
       setContextMenu(null);
     }
-  }, [history]);
+  }, [history, isReadOnly]);
 
   const handleRedo = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const redone = history.redo();
     if (redone !== null) {
       setEditingObjectId(null);
       setContextMenu(null);
     }
-  }, [history]);
+  }, [history, isReadOnly]);
 
   const handleClearBoard = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     history.transaction("Clear board", () => {
       store.clear();
     });
@@ -713,9 +747,12 @@ function BoardSessionView({
     setEditingObjectId(null);
     setContextMenu(null);
     setToolMode("select");
-  }, [history, store]);
+  }, [history, isReadOnly, store]);
 
   const handleLoadSampleBoard = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     history.transaction("Load sample board", () => {
       store.replaceObjects(SAMPLE_BOARD_OBJECTS);
     });
@@ -724,7 +761,7 @@ function BoardSessionView({
     setContextMenu(null);
     setToolMode("select");
     scheduleFitToContent();
-  }, [history, scheduleFitToContent, store]);
+  }, [history, isReadOnly, scheduleFitToContent, store]);
 
   const handleExportBoard = useCallback(() => {
     setIsExportOpen(true);
@@ -732,6 +769,9 @@ function BoardSessionView({
 
   const handleApplyTemplate = useCallback(
     (templateId: BoardTemplateId, mode: "append" | "replace") => {
+      if (isReadOnly) {
+        return;
+      }
       const existing = store.getObjects();
       const offsetX = mode === "append" && existing.length > 0 ? 120 : 0;
       const offsetY = mode === "append" && existing.length > 0 ? 80 : 0;
@@ -755,7 +795,7 @@ function BoardSessionView({
       showToast("success", `Inserted ${templateObjects.length} template objects.`);
       scheduleFitToContent();
     },
-    [history, scheduleFitToContent, showToast, store],
+    [history, isReadOnly, scheduleFitToContent, showToast, store],
   );
 
   const handleCreateBoardFromTemplate = useCallback(
@@ -785,28 +825,40 @@ function BoardSessionView({
     [handleApplyTemplate, onOpenBoardMode, showToast],
   );
 
-  const handlePlaceCommentPin = useCallback((worldPoint: Point) => {
-    setPendingCommentAnchor({ position: worldPoint });
-    setActiveCommentThreadId(null);
-    setIsAiPanelOpen(false);
-    setIsHistoryOpen(false);
-    setIsCommentsOpen(true);
-    setToolMode("select");
-  }, []);
+  const handlePlaceCommentPin = useCallback(
+    (worldPoint: Point) => {
+      if (!canCommentOnCanvas) {
+        return;
+      }
+      setPendingCommentAnchor({ position: worldPoint });
+      setActiveCommentThreadId(null);
+      setIsAiPanelOpen(false);
+      setIsHistoryOpen(false);
+      setIsCommentsOpen(true);
+      setToolMode("select");
+    },
+    [canCommentOnCanvas],
+  );
 
-  const handleAddCommentForObject = useCallback((obj: BoardObject) => {
-    const label =
-      obj.type === "frame"
-        ? obj.title || "frame"
-        : obj.type === "sticky_note" || obj.type === "text" || obj.type === "shape"
-          ? (obj.text ?? obj.type).slice(0, 28) || obj.type
-          : obj.type;
-    setPendingCommentAnchor({ objectId: obj.id, objectLabel: label });
-    setActiveCommentThreadId(null);
-    setIsAiPanelOpen(false);
-    setIsHistoryOpen(false);
-    setIsCommentsOpen(true);
-  }, []);
+  const handleAddCommentForObject = useCallback(
+    (obj: BoardObject) => {
+      if (!canCommentOnCanvas) {
+        return;
+      }
+      const label =
+        obj.type === "frame"
+          ? obj.title || "frame"
+          : obj.type === "sticky_note" || obj.type === "text" || obj.type === "shape"
+            ? (obj.text ?? obj.type).slice(0, 28) || obj.type
+            : obj.type;
+      setPendingCommentAnchor({ objectId: obj.id, objectLabel: label });
+      setActiveCommentThreadId(null);
+      setIsAiPanelOpen(false);
+      setIsHistoryOpen(false);
+      setIsCommentsOpen(true);
+    },
+    [canCommentOnCanvas],
+  );
 
   const handleJumpToComment = useCallback(
     (comment: CommentSummary) => {
@@ -831,6 +883,9 @@ function BoardSessionView({
 
   const handleImportBoardFile = useCallback(
     async (file: File) => {
+      if (isReadOnly) {
+        return;
+      }
       const result = await readBoardJsonFile(file);
       if (!result.ok) {
         showToast("error", `Import failed: ${result.error}`);
@@ -856,7 +911,7 @@ function BoardSessionView({
       );
       scheduleFitToContent();
     },
-    [history, scheduleFitToContent, showToast, store],
+    [history, isReadOnly, scheduleFitToContent, showToast, store],
   );
 
   const handleSelectedObjectIdsChange = useCallback((ids: readonly string[]) => {
@@ -882,6 +937,9 @@ function BoardSessionView({
 
   const handleUpdateObject = useCallback(
     (id: string, patch: BoardObjectPatch) => {
+      if (isReadOnly) {
+        return;
+      }
       const target = store.getObjectById(id);
       if (!target) {
         return;
@@ -929,11 +987,14 @@ function BoardSessionView({
         meta.coalesceKey ? { coalesceKey: `${id}:${meta.coalesceKey}` } : undefined,
       );
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleMoveObjects = useCallback(
     (targetIds: readonly string[], delta: Point, coalesceKey?: string) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeMoveUpdates(store.getObjects(), targetIds, delta);
       if (updates.length > 0) {
         history.transaction(
@@ -945,11 +1006,14 @@ function BoardSessionView({
         );
       }
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleResizeObject = useCallback(
     (id: string, rect: Rect) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeResizeObjectUpdates(
         store.getObjects(),
         id,
@@ -963,11 +1027,14 @@ function BoardSessionView({
         store.updateObjects(updates);
       });
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleResizeConnector = useCallback(
     (id: string, start: Point, end: Point, connectionPatch?: ConnectorConnectionPatch) => {
+      if (isReadOnly) {
+        return;
+      }
       const allObjects = store.getObjects();
       const target = allObjects.find((object) => object.id === id);
       if (!target || target.type !== "connector" || target.locked) {
@@ -1028,11 +1095,11 @@ function BoardSessionView({
         });
       });
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleDeleteSelected = useCallback(() => {
-    if (validSelectedIds.length === 0) {
+    if (isReadOnly || validSelectedIds.length === 0) {
       return;
     }
     const allObjects = store.getObjects();
@@ -1054,7 +1121,7 @@ function BoardSessionView({
     const deletedSet = new Set(deletableIds);
     setSelectedObjectIds((current) => current.filter((id) => !deletedSet.has(id)));
     setEditingObjectId((current) => (current && deletedSet.has(current) ? null : current));
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleCopySelected = useCallback(() => {
     const nextClipboard = cloneForClipboard(store.getObjects(), validSelectedIds);
@@ -1065,6 +1132,9 @@ function BoardSessionView({
   }, [store, validSelectedIds]);
 
   const handlePasteClipboard = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const clip = clipboardRef.current;
     if (!clip || clip.objects.length === 0) {
       return;
@@ -1084,10 +1154,10 @@ function BoardSessionView({
     setToolMode("select");
     setEditingObjectId(null);
     setSelectedObjectIds(pasted.map((object) => object.id));
-  }, [history, store]);
+  }, [history, isReadOnly, store]);
 
   const handleDuplicateSelected = useCallback(() => {
-    if (selectedObjects.length === 0) {
+    if (isReadOnly || selectedObjects.length === 0) {
       return;
     }
     const cloned = cloneObjectsForPaste(selectedObjects, {
@@ -1103,7 +1173,7 @@ function BoardSessionView({
     setToolMode("select");
     setEditingObjectId(null);
     setSelectedObjectIds(cloned.map((object) => object.id));
-  }, [history, selectedObjects, store]);
+  }, [history, isReadOnly, selectedObjects, store]);
 
   const handleSelectAll = useCallback(() => {
     const allIds = store.getObjects().map((object) => object.id);
@@ -1113,43 +1183,58 @@ function BoardSessionView({
   }, [store]);
 
   const handleBringForward = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeBringForwardUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Bring forward", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleSendBackward = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeSendBackwardUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Send backward", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleBringToFront = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeBringToFrontUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Bring to front", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleSendToBack = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeSendToBackUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Send to back", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleAlign = useCallback(
     (direction: AlignDirection) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeAlignUpdates(store.getObjects(), validSelectedIds, direction);
       if (updates.length > 0) {
         history.transaction(`Align ${direction}`, () => {
@@ -1157,11 +1242,14 @@ function BoardSessionView({
         });
       }
     },
-    [history, store, validSelectedIds],
+    [history, isReadOnly, store, validSelectedIds],
   );
 
   const handleDistribute = useCallback(
     (axis: DistributeAxis) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeDistributeUpdates(store.getObjects(), validSelectedIds, axis);
       if (updates.length > 0) {
         history.transaction(`Distribute ${axis}`, () => {
@@ -1169,10 +1257,13 @@ function BoardSessionView({
         });
       }
     },
-    [history, store, validSelectedIds],
+    [history, isReadOnly, store, validSelectedIds],
   );
 
   const handleToggleLock = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const nextLocked = selectionLockState !== "all";
     const updates = computeLockUpdates(store.getObjects(), validSelectedIds, nextLocked);
     if (updates.length > 0) {
@@ -1183,30 +1274,42 @@ function BoardSessionView({
         setEditingObjectId(null);
       }
     }
-  }, [editingObjectId, history, selectionLockState, store, validSelectedIds]);
+  }, [editingObjectId, history, isReadOnly, selectionLockState, store, validSelectedIds]);
 
   const handleStartEdit = useCallback(
     (id: string) => {
+      if (isReadOnly) {
+        return;
+      }
       const target = store.getObjectById(id);
       if (!target || target.locked) return;
       setSelectedObjectIds([id]);
       setEditingObjectId(id);
     },
-    [store],
+    [isReadOnly, store],
   );
 
-  const handleObjectCreated = useCallback((object: BoardObject) => {
-    setToolMode("select");
-    setSelectedObjectIds([object.id]);
-    if (object.type === "sticky_note" || object.type === "text") {
-      setEditingObjectId(object.id);
-    } else {
-      setEditingObjectId(null);
-    }
-  }, []);
+  const handleObjectCreated = useCallback(
+    (object: BoardObject) => {
+      if (isReadOnly) {
+        return;
+      }
+      setToolMode("select");
+      setSelectedObjectIds([object.id]);
+      if (object.type === "sticky_note" || object.type === "text") {
+        setEditingObjectId(object.id);
+      } else {
+        setEditingObjectId(null);
+      }
+    },
+    [isReadOnly],
+  );
 
   const handleQuickAddAt = useCallback(
     (tool: CreateToolType, worldPoint: Point) => {
+      if (isReadOnly) {
+        return;
+      }
       const created = createBoardObjectForTool(
         tool,
         { start: worldPoint },
@@ -1215,7 +1318,7 @@ function BoardSessionView({
       store.addObject(created);
       handleObjectCreated(created);
     },
-    [handleObjectCreated, store],
+    [handleObjectCreated, isReadOnly, store],
   );
 
   const handleQuickAddCenter = useCallback(
@@ -1248,19 +1351,28 @@ function BoardSessionView({
     [],
   );
 
-  const handleToolModeChange = useCallback((nextMode: ToolMode) => {
-    setToolMode(nextMode);
-    setContextMenu(null);
-    if (nextMode !== "select") {
-      setEditingObjectId(null);
-    }
-  }, []);
+  const handleToolModeChange = useCallback(
+    (nextMode: ToolMode) => {
+      if (isReadOnly && isCreationTool(nextMode)) {
+        return;
+      }
+      if (nextMode === "comment" && !canCommentOnCanvas) {
+        return;
+      }
+      setToolMode(nextMode);
+      setContextMenu(null);
+      if (nextMode !== "select") {
+        setEditingObjectId(null);
+      }
+    },
+    [canCommentOnCanvas, isReadOnly],
+  );
 
   const handleShortcutAction = useCallback(
     (action: ShortcutAction) => {
       const nudgeDelta = getNudgeDelta(action);
       if (nudgeDelta) {
-        if (validSelectedIds.length > 0 && !editingObjectId) {
+        if (!isReadOnly && validSelectedIds.length > 0 && !editingObjectId) {
           handleMoveObjects(
             validSelectedIds,
             nudgeDelta,
@@ -1384,13 +1496,14 @@ function BoardSessionView({
       handleZoomIn,
       handleZoomOut,
       handleZoomReset,
+      isReadOnly,
       isShortcutsOpen,
       validSelectedIds,
     ],
   );
 
   const { isSpacePressed } = useBoardKeyboardShortcuts({
-    isEditing: editingObjectId !== null,
+    isEditing: effectiveEditingObjectId !== null,
     isModalOpen: isShortcutsOpen,
     onAction: handleShortcutAction,
   });
@@ -1400,7 +1513,7 @@ function BoardSessionView({
     const handleContextKey = (event: KeyboardEvent) => {
       const isContextKey =
         event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
-      if (!isContextKey || isShortcutsOpen || editingObjectId !== null) {
+      if (!isContextKey || isShortcutsOpen || effectiveEditingObjectId !== null) {
         return;
       }
       if (selectedObjects.length === 0) {
@@ -1422,18 +1535,20 @@ function BoardSessionView({
     };
     window.addEventListener("keydown", handleContextKey);
     return () => window.removeEventListener("keydown", handleContextKey);
-  }, [editingObjectId, isShortcutsOpen, selectedObjects, transientStore]);
+  }, [effectiveEditingObjectId, isShortcutsOpen, selectedObjects, transientStore]);
 
   return (
     <main className="whiteboard-shell">
       <ReactFlowBoard
         store={store}
-        toolMode={toolMode}
+        toolMode={effectiveToolMode}
         gridMode={gridMode}
         snapEnabled={snapEnabled}
         isSpacePressed={isSpacePressed}
         selectedObjectIds={validSelectedIds}
-        editingObjectId={editingObjectId}
+        editingObjectId={effectiveEditingObjectId}
+        isReadOnly={isReadOnly}
+        canComment={canCommentOnCanvas}
         collaborators={collabSnapshot.collaborators}
         transientStore={transientStore}
         viewportRef={viewportRef}
@@ -1470,6 +1585,8 @@ function BoardSessionView({
 
       {snapshot.objects.length === 0 && (
         <EmptyBoardState
+          isReadOnly={isReadOnly}
+          canComment={canCommentOnCanvas}
           onQuickAdd={handleQuickAddCenter}
           onLoadSampleBoard={handleLoadSampleBoard}
           onOpenTemplates={() => setIsTemplatesOpen(true)}
@@ -1500,7 +1617,8 @@ function BoardSessionView({
           isGuestShare={isGuestShare}
           realtimeStatus={collabSnapshot.status}
           realtimeError={collabSnapshot.error}
-          isReadOnly={Boolean(activeServerBoardId) && !collabSnapshot.canEdit}
+          isReadOnly={isReadOnly}
+          canExport={!activeServerBoardId || boardCapabilities.canExport}
           readOnlyReason={collabSnapshot.readOnlyReason}
           collaborators={collabSnapshot.collaborators}
           onOpenBoards={() => setIsServerBoardsOpen(true)}
@@ -1525,8 +1643,10 @@ function BoardSessionView({
         />
 
         <CanvasToolbar
-          toolMode={toolMode}
+          toolMode={effectiveToolMode}
           isSpacePressed={isSpacePressed}
+          isReadOnly={isReadOnly}
+          canComment={canCommentOnCanvas}
           transientStore={transientStore}
           onToolModeChange={handleToolModeChange}
         />
@@ -1535,6 +1655,7 @@ function BoardSessionView({
           <ObjectToolbar
             selectedObjects={selectedObjects}
             lockState={selectionLockState}
+            isReadOnly={isReadOnly}
             transientStore={transientStore}
             onUpdate={handleUpdateObject}
             onAlign={handleAlign}
@@ -1548,10 +1669,10 @@ function BoardSessionView({
             onToggleLock={handleToggleLock}
             onDelete={handleDeleteSelected}
             onStartEdit={handleStartEdit}
-            {...(activeServerBoardId && boardCapabilities.canGenerateAi
+            {...(activeServerBoardId && !isReadOnly && boardCapabilities.canGenerateAi
               ? { onClusterWithAi: handleClusterWithAi }
               : {})}
-            {...(activeServerBoardId
+            {...(activeServerBoardId && canCommentOnCanvas
               ? { onAddCommentForObject: handleAddCommentForObject }
               : {})}
           />
@@ -1642,6 +1763,7 @@ function BoardSessionView({
         menu={contextMenu}
         selectedObjects={selectedObjects}
         lockState={selectionLockState}
+        isReadOnly={isReadOnly}
         hasClipboard={hasClipboard}
         totalObjects={snapshot.objects.length}
         gridMode={gridMode}
@@ -1673,6 +1795,7 @@ function BoardSessionView({
       <TemplatePickerModal
         isOpen={isTemplatesOpen}
         isServerBoard={Boolean(activeServerBoardId)}
+        canApplyToCurrentBoard={!isReadOnly}
         onClose={() => setIsTemplatesOpen(false)}
         onApplyTemplate={handleApplyTemplate}
         onCreateBoardFromTemplate={(tpl) => void handleCreateBoardFromTemplate(tpl)}

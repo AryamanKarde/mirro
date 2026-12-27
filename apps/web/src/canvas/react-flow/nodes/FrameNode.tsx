@@ -56,6 +56,7 @@ function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
   const { object, childCount } = data;
   const {
     isSelectMode,
+    isReadOnly,
     onObjectPointerDown,
     onObjectContextMenu,
     onStartEdit,
@@ -91,7 +92,7 @@ function FrameNodeComponent({ data }: NodeProps<Node<FrameNodeData, "frame">>) {
       <div
         className="board-frame-header"
         onDoubleClick={(event) => {
-          if (!isSelectMode || isLocked) return;
+          if (!isSelectMode || isReadOnly || isLocked) return;
           event.stopPropagation();
           onStartEdit(object.id);
         }}

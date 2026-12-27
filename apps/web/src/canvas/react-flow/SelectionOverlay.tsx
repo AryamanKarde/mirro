@@ -60,6 +60,7 @@ export interface SelectionOverlayProps {
   transientStore?: BoardTransientStore | undefined;
   viewport?: Viewport | undefined;
   isSelectMode: boolean;
+  isReadOnly?: boolean;
   dragPreview: DragPreviewState | null;
   resizePreview: ResizePreviewState | null;
   marqueePreview: MarqueePreviewState | null;
@@ -168,6 +169,7 @@ function SelectionOverlayComponent({
   transientStore,
   viewport: viewportProp,
   isSelectMode,
+  isReadOnly = false,
   dragPreview,
   resizePreview,
   marqueePreview,
@@ -262,6 +264,7 @@ function SelectionOverlayComponent({
 
   const showBoxHandles =
     isSelectMode &&
+    !isReadOnly &&
     singleObject !== null &&
     singleObject.type !== "connector" &&
     !singleObject.locked &&
@@ -269,7 +272,11 @@ function SelectionOverlayComponent({
     !isDragging;
 
   const showConnectorHandles =
-    isSelectMode && singleConnector !== null && !singleConnector.locked && !isDragging;
+    isSelectMode &&
+    !isReadOnly &&
+    singleConnector !== null &&
+    !singleConnector.locked &&
+    !isDragging;
 
   const singleScreenRect =
     selectedWorldRects.length === 1 && selectedWorldRects[0]
