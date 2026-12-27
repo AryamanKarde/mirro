@@ -1,3 +1,4 @@
+import { startAiWorker, type AiWorkerHandle } from "@mirro/ai-worker";
 import { createPrismaClient } from "@mirro/database";
 import dotenv from "dotenv";
 import { resolve } from "node:path";
@@ -22,6 +23,56 @@ logger.info(
 );
 
 let shuttingDown = false;
+let embeddedWorker: AiWorkerHandle | null = null;
+
+if (config.embedAiWorker) {
+  if (!config.redisUrl) {
+    logger.warn("[api] EMBED_AI_WORKER=true ignored because REDIS_URL is not configured");
+  } else {
+    const rawConcurrency = process.env.AI_WORKER_CONCURRENCY;
+    const rawTimeoutMs = process.env.AI_REQUEST_TIMEOUT_MS;
+    const rawMaxTokensCap = process.env.AI_MAX_OUTPUT_TOKENS_CAP;
+    void startAiWorker({
+      redisUrl: config.redisUrl,
+      prisma,
+      queueName: config.aiQueueName,
+      ...(rawConcurrency !== undefined ? { concurrency: Number(rawConcurrency) } : {}),
+      ...(process.env.OPENAI_API_KEY !== undefined
+        ? { openAiApiKey: process.env.OPENAI_API_KEY }
+        : {}),
+      ...(process.env.OPENAI_BASE_URL !== undefined
+        ? { openAiBaseUrl: process.env.OPENAI_BASE_URL }
+        : {}),
+      ...(process.env.OPENAI_MODEL !== undefined ? { model: process.env.OPENAI_MODEL } : {}),
+      ...(rawTimeoutMs !== undefined ? { timeoutMs: Number(rawTimeoutMs) } : {}),
+      ...(rawMaxTokensCap !== undefined ? { maxOutputTokensCap: Number(rawMaxTokensCap) } : {}),
+      ...(process.env.AI_REASONING_EFFORT !== undefined
+        ? { reasoningEffort: process.env.AI_REASONING_EFFORT }
+        : {}),
+      enqueueStartupPing: process.env.AI_ENQUEUE_STARTUP_PING === "true",
+      logger: {
+        info: (msg) => logger.info(msg),
+        warn: (msg) => logger.warn(msg),
+        error: (msg, ...args) =>
+          logger.error(msg, args.length > 0 ? { detail: String(args[0]) } : undefined),
+      },
+    })
+      .then((handle) => {
+        if (shuttingDown) {
+          return handle.close();
+        }
+        embeddedWorker = handle;
+        logger.info("[api] Embedded AI worker started");
+        return undefined;
+      })
+      .catch((err: unknown) => {
+        logger.error("[api] Failed to start embedded AI worker", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
+}
+
 async function shutdown(signal: string, exitCode = 0): Promise<void> {
   if (shuttingDown) {
     return;
@@ -35,6 +86,9 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
   forceExitTimer.unref();
 
   try {
+    if (embeddedWorker) {
+      await embeddedWorker.close();
+    }
     await mirroServer.close();
   } catch (err) {
     logger.error("[api] Error closing server resources", {

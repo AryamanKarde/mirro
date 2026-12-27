@@ -40,6 +40,7 @@ const EnvSchema = z.object({
   AI_MAX_ACTIVE_JOBS_PER_USER_BOARD: z.coerce.number().int().positive().default(3),
   AI_JOB_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(5).default(3),
   AI_JOB_BACKOFF_DELAY_MS: z.coerce.number().int().min(100).max(30_000).default(1500),
+  EMBED_AI_WORKER: z.string().optional(),
 });
 
 export interface ApiConfig {
@@ -82,6 +83,7 @@ export interface ApiConfig {
   aiMaxActiveJobsPerUserBoard: number;
   aiJobMaxAttempts: number;
   aiJobBackoffDelayMs: number;
+  embedAiWorker: boolean;
 }
 
 function parseOrigins(corsOrigin: string): string[] {
@@ -186,5 +188,6 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     aiMaxActiveJobsPerUserBoard: parsed.AI_MAX_ACTIVE_JOBS_PER_USER_BOARD,
     aiJobMaxAttempts: parsed.AI_JOB_MAX_ATTEMPTS,
     aiJobBackoffDelayMs: parsed.AI_JOB_BACKOFF_DELAY_MS,
+    embedAiWorker: parsed.EMBED_AI_WORKER === "true",
   };
 }

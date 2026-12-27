@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@mirro/ai": "*",
+    "@mirro/ai-worker": "*",
     "@mirro/auth": "*",
     "@mirro/canvas-engine": "*",
     "@mirro/crdt": "*",

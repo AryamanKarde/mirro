@@ -22,9 +22,10 @@ RUN npm ci
 
 COPY packages ./packages
 COPY apps/realtime ./apps/realtime
+COPY apps/ai-worker ./apps/ai-worker
 COPY apps/api ./apps/api
 
-RUN npm run build --workspace=@mirro/api
+RUN npx turbo run build --filter=@mirro/api
 
 FROM node:22-alpine AS runner
 WORKDIR /app
@@ -36,6 +37,7 @@ COPY --from=builder --chown=mirro:mirro /app/package.json /app/package-lock.json
 COPY --from=builder --chown=mirro:mirro /app/node_modules ./node_modules
 COPY --from=builder --chown=mirro:mirro /app/packages ./packages
 COPY --from=builder --chown=mirro:mirro /app/apps/realtime ./apps/realtime
+COPY --from=builder --chown=mirro:mirro /app/apps/ai-worker ./apps/ai-worker
 COPY --from=builder --chown=mirro:mirro /app/apps/api ./apps/api
 
 USER mirro
