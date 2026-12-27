@@ -25,23 +25,27 @@ function extractClientMeta(req: Request) {
   };
 }
 
-function setRefreshCookie(res: Response, token: string, config: ApiConfig): void {
-  res.cookie(REFRESH_COOKIE_NAME, token, {
+function getRefreshCookieOptions(config: ApiConfig) {
+  return {
     httpOnly: true,
-    sameSite: "lax",
+    // Cross-site deployments (e.g., frontend on *.vercel.app and API on *.onrender.com)
+    // will not send SameSite=Lax cookies on POST /api/auth/refresh. Use SameSite=None
+    // with Secure=true in production, and keep Lax for local HTTP development/tests.
+    sameSite: config.cookieSecure ? ("none" as const) : ("lax" as const),
     secure: config.cookieSecure,
     path: "/api/auth",
+  };
+}
+
+function setRefreshCookie(res: Response, token: string, config: ApiConfig): void {
+  res.cookie(REFRESH_COOKIE_NAME, token, {
+    ...getRefreshCookieOptions(config),
     maxAge: config.refreshTokenTtlDays * 24 * 60 * 60 * 1000,
   });
 }
 
 function clearRefreshCookie(res: Response, config: ApiConfig): void {
-  res.clearCookie(REFRESH_COOKIE_NAME, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: config.cookieSecure,
-    path: "/api/auth",
-  });
+  res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(config));
 }
 
 function readRefreshTokenFromRequest(req: Request): string | null {
