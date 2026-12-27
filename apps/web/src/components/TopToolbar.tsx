@@ -5,6 +5,7 @@ import type { NetworkStatusResult } from "../collaboration/useNetworkStatus.js";
 import type { PersistenceStatus } from "../persistence/useBoardPersistence.js";
 import { CollaboratorPresenceBar } from "./CollaboratorPresenceBar.js";
 import {
+  BellIcon,
   CommentIcon,
   DownloadIcon,
   FitContentIcon,
@@ -32,6 +33,8 @@ export interface TopToolbarProps {
   aiActiveCount?: number;
   isCommentsOpen?: boolean;
   openCommentCount?: number;
+  isNotificationsOpen?: boolean;
+  unreadNotificationCount?: number;
   isHistoryOpen?: boolean;
   networkStatus?: NetworkStatusResult;
   canUndo: boolean;
@@ -59,6 +62,7 @@ export interface TopToolbarProps {
   onToggleShortcuts: () => void;
   onToggleAiPanel?: () => void;
   onToggleComments?: () => void;
+  onToggleNotifications?: () => void;
   onToggleHistory?: () => void;
   onOpenTemplates?: () => void;
   onFitToContent: () => void;
@@ -207,6 +211,8 @@ function TopToolbarComponent({
   aiActiveCount = 0,
   isCommentsOpen = false,
   openCommentCount = 0,
+  isNotificationsOpen = false,
+  unreadNotificationCount = 0,
   isHistoryOpen = false,
   networkStatus,
   canUndo,
@@ -234,6 +240,7 @@ function TopToolbarComponent({
   onToggleShortcuts,
   onToggleAiPanel,
   onToggleComments,
+  onToggleNotifications,
   onToggleHistory,
   onOpenTemplates,
   onFitToContent,
@@ -616,6 +623,25 @@ function TopToolbarComponent({
       </header>
 
       <div className="hud-panel hud-top-right" role="toolbar" aria-label="Workspace preferences">
+        {onToggleNotifications && !isGuestShare && (
+          <TooltipButton
+            label={isNotificationsOpen ? "Hide notifications" : "Notifications"}
+            placement="bottom"
+            className={`tool-button-sm toolbar-badge-btn ${isNotificationsOpen ? "is-active" : ""}`}
+            aria-pressed={isNotificationsOpen}
+            onClick={onToggleNotifications}
+          >
+            <BellIcon />
+            {unreadNotificationCount > 0 && (
+              <span
+                className="toolbar-count-badge is-alert"
+                aria-label={`${unreadNotificationCount} unread notifications`}
+              >
+                {unreadNotificationCount > 99 ? "99+" : unreadNotificationCount}
+              </span>
+            )}
+          </TooltipButton>
+        )}
         {onToggleComments && (
           <TooltipButton
             label={isCommentsOpen ? "Hide comments" : "Comments & threads"}
@@ -643,7 +669,7 @@ function TopToolbarComponent({
             <HistoryIcon />
           </TooltipButton>
         )}
-        {(onToggleComments || onToggleHistory) && (
+        {(onToggleNotifications || onToggleComments || onToggleHistory) && (
           <span className="toolbar-divider" aria-hidden="true" />
         )}
         {onToggleAiPanel && (

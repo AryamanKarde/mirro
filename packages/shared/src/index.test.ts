@@ -6,6 +6,7 @@ import {
   BoardRoleSchema,
   HealthResponseSchema,
   PermissionCodeSchema,
+  RealtimeMetaMessageSchema,
   RegisterRequestSchema,
   WorkspaceRoleSchema,
 } from "./index.js";
@@ -54,6 +55,40 @@ describe("@mirro/shared", () => {
         occurredAt: ts,
       }).type,
     ).toBe("board_grant_removed");
+  });
+
+  it("validates realtime comment and notification meta messages", () => {
+    expect(
+      RealtimeMetaMessageSchema.parse({
+        type: "comments_changed",
+        boardId: "bd-1",
+        action: "created",
+        commentId: "c-1",
+        parentId: null,
+      }),
+    ).toEqual({
+      type: "comments_changed",
+      boardId: "bd-1",
+      action: "created",
+      commentId: "c-1",
+      parentId: null,
+    });
+    expect(
+      RealtimeMetaMessageSchema.safeParse({
+        type: "comments_changed",
+        boardId: "bd-1",
+        action: "unknown_action",
+      }).success,
+    ).toBe(false);
+    expect(
+      RealtimeMetaMessageSchema.parse({
+        type: "notification_created",
+        serverTime: ts,
+      }),
+    ).toEqual({
+      type: "notification_created",
+      serverTime: ts,
+    });
   });
 
   it("validates health response schema", () => {

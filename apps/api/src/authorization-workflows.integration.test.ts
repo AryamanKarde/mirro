@@ -1024,4 +1024,113 @@ describe("Mirro Complete Authorization & Collaboration Workflows", () => {
       `,
     ).rejects.toThrow();
   });
+
+  it("PART 5 (realtime): broadcasts comments_changed to board peers and notification_created strictly to targeted authenticated users", async () => {
+    const owner = await registerUser("p5rt-owner", "Owner");
+    const mentioned = await registerUser("p5rt-mentioned", "Mentioned");
+    const bystander = await registerUser("p5rt-bystander", "Bystander");
+    const { workspaceId, boardId } = await createWorkspaceAndBoard(
+      owner.accessToken,
+      "Realtime Comments Board",
+    );
+
+    await request(baseUrl)
+      .post(`/api/workspaces/${workspaceId}/members`)
+      .set(authHeader(owner.accessToken))
+      .send({ userId: mentioned.user.id, roleCodes: ["EDITOR"] })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/api/workspaces/${workspaceId}/members`)
+      .set(authHeader(owner.accessToken))
+      .send({ userId: bystander.user.id, roleCodes: ["VIEWER"] })
+      .expect(201);
+
+    const shareLinkRes = await request(baseUrl)
+      .post(`/api/boards/${boardId}/share-links`)
+      .set(authHeader(owner.accessToken))
+      .send({ readOnly: true })
+      .expect(201);
+    const resolvedShare = await request(baseUrl)
+      .post("/api/share-links/resolve")
+      .send({ token: shareLinkRes.body.token })
+      .expect(200);
+
+    const mentionedTicket = await issueWsTicket(mentioned.accessToken, boardId);
+    const bystanderTicket = await issueWsTicket(bystander.accessToken, boardId);
+    const guestTicket = await issueWsTicket(resolvedShare.body.accessToken, boardId);
+
+    const mentionedClient = await connectWs(port, boardId, mentionedTicket.ticket);
+    const bystanderClient = await connectWs(port, boardId, bystanderTicket.ticket);
+    const guestClient = await connectWs(port, boardId, guestTicket.ticket);
+
+    try {
+      await Promise.all([
+        mentionedClient.waitForSync(),
+        bystanderClient.waitForSync(),
+        guestClient.waitForSync(),
+      ]);
+
+      // Create comment mentioning only `mentioned` user
+      const createRes = await request(baseUrl)
+        .post(`/api/boards/${boardId}/comments`)
+        .set(authHeader(owner.accessToken))
+        .send({ content: "@Mentioned check this", mentionedUserIds: [mentioned.user.id] })
+        .expect(201);
+      const commentId = createRes.body.comment.id as string;
+
+      await mentionedClient.waitForMeta(
+        (m) => m.type === "comments_changed" && m.action === "created" && m.commentId === commentId,
+      );
+      await bystanderClient.waitForMeta(
+        (m) => m.type === "comments_changed" && m.action === "created" && m.commentId === commentId,
+      );
+      await mentionedClient.waitForMeta((m) => m.type === "notification_created");
+
+      // Neither bystander nor share-link guest should receive notification_created
+      expect(bystanderClient.metaMessages.some((m) => m.type === "notification_created")).toBe(
+        false,
+      );
+      expect(guestClient.metaMessages.some((m) => m.type === "notification_created")).toBe(false);
+
+      // Update, resolve, reopen, delete all emit comments_changed
+      await request(baseUrl)
+        .patch(`/api/boards/${boardId}/comments/${commentId}`)
+        .set(authHeader(owner.accessToken))
+        .send({ content: "@Mentioned updated text" })
+        .expect(200);
+      await bystanderClient.waitForMeta(
+        (m) => m.type === "comments_changed" && m.action === "updated" && m.commentId === commentId,
+      );
+
+      await request(baseUrl)
+        .post(`/api/boards/${boardId}/comments/${commentId}/resolve`)
+        .set(authHeader(owner.accessToken))
+        .expect(200);
+      await bystanderClient.waitForMeta(
+        (m) => m.type === "comments_changed" && m.action === "resolved" && m.commentId === commentId,
+      );
+
+      await request(baseUrl)
+        .post(`/api/boards/${boardId}/comments/${commentId}/reopen`)
+        .set(authHeader(owner.accessToken))
+        .expect(200);
+      await bystanderClient.waitForMeta(
+        (m) => m.type === "comments_changed" && m.action === "reopened" && m.commentId === commentId,
+      );
+
+      await request(baseUrl)
+        .delete(`/api/boards/${boardId}/comments/${commentId}`)
+        .set(authHeader(owner.accessToken))
+        .expect(204);
+      await bystanderClient.waitForMeta(
+        (m) => m.type === "comments_changed" && m.action === "deleted" && m.commentId === commentId,
+      );
+    } finally {
+      await Promise.all([
+        mentionedClient.close(),
+        bystanderClient.close(),
+        guestClient.close(),
+      ]);
+    }
+  });
 });

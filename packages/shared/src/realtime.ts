@@ -84,6 +84,16 @@ export type RealtimeConnectionStatus =
   | "unauthorized"
   | "error";
 
+export const CommentRealtimeActionSchema = z.enum([
+  "created",
+  "updated",
+  "deleted",
+  "resolved",
+  "reopened",
+  "ai_created",
+]);
+export type CommentRealtimeAction = z.infer<typeof CommentRealtimeActionSchema>;
+
 export const RealtimeMetaMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("connection_ready"),
@@ -110,6 +120,17 @@ export const RealtimeMetaMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("version_restored"),
     version: z.number().int().positive(),
     restoredFromVersion: z.number().int().positive().optional(),
+  }),
+  z.object({
+    type: z.literal("comments_changed"),
+    boardId: z.string().min(1),
+    action: CommentRealtimeActionSchema,
+    commentId: z.string().min(1).optional(),
+    parentId: z.string().min(1).nullable().optional(),
+  }),
+  z.object({
+    type: z.literal("notification_created"),
+    serverTime: z.string().datetime(),
   }),
   z.object({
     type: z.literal("error"),

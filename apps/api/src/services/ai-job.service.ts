@@ -30,6 +30,7 @@ import {
   type BoardDocumentPersistence,
 } from "./board-document.persistence.js";
 import type { BoardDocumentChangeNotifier } from "./board-document.service.js";
+import type { BoardCommentChangeNotifier } from "./comment.service.js";
 
 const AI_JOB_SELECT = {
   id: true,
@@ -147,6 +148,7 @@ export interface AiJobServiceDeps {
   activityService: ActivityService;
   config: ApiConfig;
   changeNotifier?: BoardDocumentChangeNotifier;
+  commentChangeNotifier?: BoardCommentChangeNotifier;
 }
 
 /**
@@ -161,6 +163,7 @@ export class AiJobService {
   private readonly activityService: ActivityService;
   private readonly config: ApiConfig;
   private readonly changeNotifier: BoardDocumentChangeNotifier | undefined;
+  private readonly commentChangeNotifier: BoardCommentChangeNotifier | undefined;
 
   constructor(deps: AiJobServiceDeps) {
     this.prisma = deps.prisma;
@@ -170,6 +173,7 @@ export class AiJobService {
     this.activityService = deps.activityService;
     this.config = deps.config;
     this.changeNotifier = deps.changeNotifier;
+    this.commentChangeNotifier = deps.commentChangeNotifier;
   }
 
   private async getCurrentBoardVersion(boardId: string): Promise<number | null> {
@@ -784,6 +788,18 @@ export class AiJobService {
           committed.documentVersion,
           "ai-worker",
         );
+      }
+      if (committed.createdCommentIds.length > 0 && this.commentChangeNotifier) {
+        try {
+          await this.commentChangeNotifier.onCommentsChanged(boardId, {
+            action: "ai_created",
+            ...(committed.createdCommentIds[0]
+              ? { commentId: committed.createdCommentIds[0] }
+              : {}),
+          });
+        } catch {
+          // Realtime fan-out failures must not fail an already-committed AI apply.
+        }
       }
 
       return {

@@ -23,6 +23,8 @@ import {
   type BoardDocumentPersistence,
 } from "./services/board-document.persistence.js";
 import type { BoardDocumentChangeNotifier } from "./services/board-document.service.js";
+import type { BoardCommentChangeNotifier } from "./services/comment.service.js";
+import type { UserNotificationNotifier } from "./services/notification.service.js";
 import { WsTicketService } from "./services/ws-ticket.service.js";
 
 export interface CreateMirroServerOptions {
@@ -91,6 +93,22 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     },
   };
 
+  const commentChangeNotifier: BoardCommentChangeNotifier = {
+    async onCommentsChanged(boardId, event) {
+      if (realtimeRef) {
+        await realtimeRef.notifyCommentsChanged(boardId, event);
+      }
+    },
+  };
+
+  const notificationNotifier: UserNotificationNotifier = {
+    async notifyUsers(userIds) {
+      if (realtimeRef) {
+        await realtimeRef.notifyUsersNotificationsChanged(userIds);
+      }
+    },
+  };
+
   let coordination: RealtimeCoordinationAdapter | undefined;
   if (options.enableRedis !== false && config.redisUrl) {
     try {
@@ -112,6 +130,8 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     revocationNotifier,
     boardDocumentPersistence: persistence,
     documentChangeNotifier,
+    commentChangeNotifier,
+    notificationNotifier,
     aiQueue,
     logger: createLogger({ level: config.logLevel, service: "api" }),
     metrics,

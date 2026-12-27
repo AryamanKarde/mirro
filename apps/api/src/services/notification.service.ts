@@ -46,6 +46,15 @@ const DEFAULT_NOTIFICATION_QUERY: NotificationListQuery = {
 };
 
 /**
+ * Post-commit hook invoked after persistent notifications are written to
+ * PostgreSQL so live WebSocket sessions for the affected recipients can
+ * refresh their unread badge immediately.
+ */
+export interface UserNotificationNotifier {
+  notifyUsers(userIds: readonly string[]): Promise<void>;
+}
+
+/**
  * Persistent user notification service, strictly separate from transient WS presence.
  * Callers must never place raw tokens, password hashes, or secrets in `metadata`.
  */

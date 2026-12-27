@@ -29,7 +29,7 @@ import type { AccessRevocationNotifier } from "../lib/revocation.js";
 import { toPublicUser, toWorkspaceSummary } from "../lib/serializers.js";
 import type { ActivityService } from "./activity.service.js";
 import type { AuthorizationService } from "./authorization.service.js";
-import type { NotificationService } from "./notification.service.js";
+import type { NotificationService, UserNotificationNotifier } from "./notification.service.js";
 
 function generateSlug(name: string): string {
   const base = name
@@ -46,6 +46,7 @@ export interface WorkspaceServiceDeps {
   authz: AuthorizationService;
   revocationNotifier: AccessRevocationNotifier;
   notificationService?: NotificationService;
+  notificationNotifier?: UserNotificationNotifier;
   activityService?: ActivityService;
 }
 
@@ -54,6 +55,7 @@ export class WorkspaceService {
   private readonly authz: AuthorizationService;
   private readonly revocationNotifier: AccessRevocationNotifier;
   private readonly notificationService: NotificationService | undefined;
+  private readonly notificationNotifier: UserNotificationNotifier | undefined;
   private readonly activityService: ActivityService | undefined;
 
   constructor(deps: WorkspaceServiceDeps) {
@@ -61,7 +63,19 @@ export class WorkspaceService {
     this.authz = deps.authz;
     this.revocationNotifier = deps.revocationNotifier;
     this.notificationService = deps.notificationService;
+    this.notificationNotifier = deps.notificationNotifier;
     this.activityService = deps.activityService;
+  }
+
+  private async emitNotificationsChanged(userIds: readonly string[]): Promise<void> {
+    if (!this.notificationNotifier || userIds.length === 0) {
+      return;
+    }
+    try {
+      await this.notificationNotifier.notifyUsers(userIds);
+    } catch {
+      // Realtime fan-out failures must not fail an already-committed DB write.
+    }
   }
 
   private async resolveWorkspaceRoleIds(roleCodes: readonly WorkspaceRole[]) {
@@ -389,6 +403,10 @@ export class WorkspaceService {
       return membership;
     });
 
+    if (targetUser.id !== actorUserId) {
+      await this.emitNotificationsChanged([targetUser.id]);
+    }
+
     await this.revocationNotifier.notify({
       type: "role_assignment_changed",
       scope: "WORKSPACE",
@@ -518,6 +536,10 @@ export class WorkspaceService {
         select: { updatedAt: true },
       });
     });
+
+    if (target.userId !== actorUserId) {
+      await this.emitNotificationsChanged([target.userId]);
+    }
 
     await this.revocationNotifier.notify({
       type: "role_assignment_changed",
@@ -697,6 +719,10 @@ export class WorkspaceService {
       }
     });
 
+    if (target.userId !== actorUserId) {
+      await this.emitNotificationsChanged([target.userId]);
+    }
+
     await this.revocationNotifier.notify({
       type: "workspace_membership_removed",
       workspaceId,
@@ -810,6 +836,8 @@ export class WorkspaceService {
         tx,
       );
     });
+
+    await this.emitNotificationsChanged([input.targetUserId]);
 
     const occurredAt = new Date().toISOString();
     await Promise.all([

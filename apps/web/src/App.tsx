@@ -37,7 +37,13 @@ import type {
 } from "@mirro/canvas-engine";
 import { createYjsBoardHistory, createYjsBoardStore } from "@mirro/crdt";
 import type { YjsBoardStore } from "@mirro/crdt";
-import type { AiJobType, BoardTemplateId, BoardTemplateSummary, CommentSummary } from "@mirro/shared";
+import type {
+  AiJobType,
+  BoardTemplateId,
+  BoardTemplateSummary,
+  CommentSummary,
+  NotificationSummary,
+} from "@mirro/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   BoardViewportHandle,
@@ -65,9 +71,10 @@ import { ExportModal } from "./components/ExportModal.js";
 import { HistoryPanel } from "./components/HistoryPanel.js";
 import { KeyboardShortcutsModal } from "./components/KeyboardShortcutsModal.js";
 import { MiniMapNavigator } from "./components/MiniMapNavigator.js";
+import { NotificationsPanel } from "./components/NotificationsPanel.js";
 import { ObjectToolbar } from "./components/ObjectToolbar.js";
 import { OfflineBanner } from "./components/OfflineBanner.js";
-import { ServerBoardsModal } from "./components/ServerBoardsModal.js";
+import { ServerBoardsModal, type ServerBoardsTab } from "./components/ServerBoardsModal.js";
 import { ShareBoardModal } from "./components/ShareBoardModal.js";
 import { TemplatePickerModal } from "./components/TemplatePickerModal.js";
 import { ToastNotice } from "./components/ToastNotice.js";
@@ -79,6 +86,7 @@ import { useAiJobs } from "./ai/useAiJobs.js";
 import { useBoardCollaboration } from "./collaboration/useBoardCollaboration.js";
 import { useNetworkStatus } from "./collaboration/useNetworkStatus.js";
 import { useBoardComments } from "./comments/useBoardComments.js";
+import { useNotifications } from "./notifications/useNotifications.js";
 import { readBoardJsonFile } from "./persistence/board-io.js";
 import { createLocalBoardRepository } from "./persistence/local-board-repository.js";
 import { useBoardPersistence } from "./persistence/useBoardPersistence.js";
@@ -247,6 +255,11 @@ function consumeUrlToken(paramName: "share" | "invite"): string | null {
   return raw;
 }
 
+interface PendingCommentNavigation {
+  readonly boardId: string;
+  readonly threadId: string;
+}
+
 export function App() {
   const [activeServerBoardId, setActiveServerBoardId] = useState<string | null>(() =>
     readActiveServerBoardIdFromUrl(),
@@ -254,6 +267,7 @@ export function App() {
   const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() =>
     consumeUrlToken("invite"),
   );
+  const [pendingCommentNav, setPendingCommentNav] = useState<PendingCommentNavigation | null>(null);
   const [initialShareToken] = useState<string | null>(() => consumeUrlToken("share"));
   const [shareBootstrapError, setShareBootstrapError] = useState<string | null>(null);
   const [resolvingShare, setResolvingShare] = useState<boolean>(() => Boolean(initialShareToken));
@@ -313,6 +327,8 @@ export function App() {
       onOpenBoardMode={handleOpenBoardMode}
       pendingInviteToken={pendingInviteToken}
       onClearPendingInviteToken={() => setPendingInviteToken(null)}
+      pendingCommentNav={pendingCommentNav}
+      onSetPendingCommentNav={setPendingCommentNav}
       shareBootstrapError={shareBootstrapError}
       onClearShareBootstrapError={() => setShareBootstrapError(null)}
     />
@@ -324,6 +340,8 @@ interface BoardSessionViewProps {
   onOpenBoardMode: (nextServerBoardId: string | null) => void;
   pendingInviteToken: string | null;
   onClearPendingInviteToken: () => void;
+  pendingCommentNav: PendingCommentNavigation | null;
+  onSetPendingCommentNav: (nav: PendingCommentNavigation | null) => void;
   shareBootstrapError: string | null;
   onClearShareBootstrapError: () => void;
 }
@@ -333,6 +351,8 @@ function BoardSessionView({
   onOpenBoardMode,
   pendingInviteToken,
   onClearPendingInviteToken,
+  pendingCommentNav,
+  onSetPendingCommentNav,
   shareBootstrapError,
   onClearShareBootstrapError,
 }: BoardSessionViewProps) {
@@ -342,11 +362,13 @@ function BoardSessionView({
   const [isServerBoardsOpen, setIsServerBoardsOpen] = useState(
     () => Boolean(pendingInviteToken && !DEFAULT_API_CLIENT.hasAuth()),
   );
+  const [serverBoardsInitialTab, setServerBoardsInitialTab] = useState<ServerBoardsTab | null>(null);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isCommentsOpen, setIsCommentsOpen] = useState(false);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [activeCommentThreadId, setActiveCommentThreadId] = useState<string | null>(null);
   const [pendingCommentAnchor, setPendingCommentAnchor] = useState<CommentDraftAnchor | null>(null);
   const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
@@ -460,6 +482,8 @@ function BoardSessionView({
   }, []);
 
   const refreshCommentsRef = useRef<() => Promise<void>>(async () => {});
+  const refreshCommentsSilentRef = useRef<() => void>(() => {});
+  const refreshNotificationsSilentRef = useRef<() => void>(() => {});
 
   const aiJobs = useAiJobs({
     boardId: activeServerBoardId,
@@ -477,6 +501,7 @@ function BoardSessionView({
     setIsAiPanelOpen((open) => {
       if (!open) {
         setIsCommentsOpen(false);
+        setIsNotificationsOpen(false);
         setIsHistoryOpen(false);
       }
       return !open;
@@ -487,6 +512,18 @@ function BoardSessionView({
     setIsCommentsOpen((open) => {
       if (!open) {
         setIsAiPanelOpen(false);
+        setIsNotificationsOpen(false);
+        setIsHistoryOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const handleToggleNotifications = useCallback(() => {
+    setIsNotificationsOpen((open) => {
+      if (!open) {
+        setIsAiPanelOpen(false);
+        setIsCommentsOpen(false);
         setIsHistoryOpen(false);
       }
       return !open;
@@ -498,6 +535,7 @@ function BoardSessionView({
       if (!open) {
         setIsAiPanelOpen(false);
         setIsCommentsOpen(false);
+        setIsNotificationsOpen(false);
       }
       return !open;
     });
@@ -506,6 +544,7 @@ function BoardSessionView({
   const handleClusterWithAi = useCallback(() => {
     setPreferredAiJobType("CLUSTER_NOTES");
     setIsCommentsOpen(false);
+    setIsNotificationsOpen(false);
     setIsHistoryOpen(false);
     setIsAiPanelOpen(true);
   }, []);
@@ -524,6 +563,19 @@ function BoardSessionView({
     [history, showToast],
   );
 
+  const handleCommentsChanged = useCallback(() => {
+    refreshCommentsSilentRef.current();
+  }, []);
+
+  const handleNotificationCreated = useCallback(() => {
+    refreshNotificationsSilentRef.current();
+  }, []);
+
+  const handleRealtimeReconnected = useCallback(() => {
+    refreshCommentsSilentRef.current();
+    refreshNotificationsSilentRef.current();
+  }, []);
+
   const collaboration = useBoardCollaboration({
     boardId: activeServerBoardId && serverBoardHydrated ? activeServerBoardId : null,
     store: baseStore,
@@ -531,6 +583,9 @@ function BoardSessionView({
     transientStore,
     selectedObjectIds,
     onVersionRestored: handleVersionRestored,
+    onCommentsChanged: handleCommentsChanged,
+    onNotificationCreated: handleNotificationCreated,
+    onReconnected: handleRealtimeReconnected,
   });
   const collabSnapshot = collaboration.snapshot;
   const isReadOnly = Boolean(activeServerBoardId) && !collabSnapshot.canEdit;
@@ -541,9 +596,102 @@ function BoardSessionView({
     boardId: activeServerBoardId,
     enabled: Boolean(activeServerBoardId && serverBoardHydrated && !isGuestShare),
   });
+  const isRealtimeWsConnected =
+    Boolean(activeServerBoardId) &&
+    !isGuestShare &&
+    (collabSnapshot.status === "connected" || collabSnapshot.status === "syncing");
+  const handleNewUnreadNotification = useCallback(
+    (notification: NotificationSummary) => {
+      showToast("info", notification.title);
+    },
+    [showToast],
+  );
+  const notifications = useNotifications({
+    apiClient: DEFAULT_API_CLIENT,
+    realtimeConnected: isRealtimeWsConnected,
+    onNewUnreadNotification: handleNewUnreadNotification,
+  });
   useEffect(() => {
     refreshCommentsRef.current = () => boardComments.refresh();
+    refreshCommentsSilentRef.current = boardComments.refreshSilent;
   }, [boardComments]);
+  useEffect(() => {
+    refreshNotificationsSilentRef.current = notifications.refreshSilent;
+  }, [notifications]);
+
+  // Honor pending deep-link into a comment thread after switching boards from a notification.
+  useEffect(() => {
+    if (!pendingCommentNav || !activeServerBoardId || !serverBoardHydrated) {
+      return;
+    }
+    if (pendingCommentNav.boardId !== activeServerBoardId) {
+      return;
+    }
+    queueMicrotask(() => {
+      boardComments.setFilter("all");
+      setActiveCommentThreadId(pendingCommentNav.threadId);
+      setIsAiPanelOpen(false);
+      setIsNotificationsOpen(false);
+      setIsHistoryOpen(false);
+      setIsCommentsOpen(true);
+      onSetPendingCommentNav(null);
+    });
+  }, [activeServerBoardId, boardComments, onSetPendingCommentNav, pendingCommentNav, serverBoardHydrated]);
+
+  const handleSelectNotification = useCallback(
+    (notification: NotificationSummary) => {
+      if (!notification.readAt) {
+        void notifications.markRead(notification.id);
+      }
+      if (
+        (notification.type === "COMMENT_MENTION" || notification.type === "COMMENT_REPLY") &&
+        notification.boardId
+      ) {
+        const metaParentId =
+          notification.metadata && typeof notification.metadata.parentId === "string"
+            ? notification.metadata.parentId
+            : null;
+        const threadId = metaParentId ?? notification.commentId;
+        setIsNotificationsOpen(false);
+        setIsServerBoardsOpen(false);
+        if (notification.boardId === activeServerBoardId) {
+          boardComments.setFilter("all");
+          if (threadId) {
+            setActiveCommentThreadId(threadId);
+          }
+          setIsAiPanelOpen(false);
+          setIsHistoryOpen(false);
+          setIsCommentsOpen(true);
+        } else {
+          if (threadId) {
+            onSetPendingCommentNav({ boardId: notification.boardId, threadId });
+          }
+          onOpenBoardMode(notification.boardId);
+        }
+        return;
+      }
+      if (notification.type === "INVITATION_RECEIVED" && !notification.boardId) {
+        setIsNotificationsOpen(false);
+        setServerBoardsInitialTab("invitations");
+        setIsServerBoardsOpen(true);
+        return;
+      }
+      if (notification.boardId && notification.type !== "BOARD_ACCESS_REVOKED") {
+        setIsNotificationsOpen(false);
+        setIsServerBoardsOpen(false);
+        if (notification.boardId !== activeServerBoardId) {
+          onOpenBoardMode(notification.boardId);
+        }
+      }
+    },
+    [
+      activeServerBoardId,
+      boardComments,
+      notifications,
+      onOpenBoardMode,
+      onSetPendingCommentNav,
+    ],
+  );
 
   // Load and refresh effective capabilities (AI, export, restore) whenever the board
   // or live collaboration permissions change (UI convenience only; server enforces).
@@ -843,6 +991,7 @@ function BoardSessionView({
       setPendingCommentAnchor({ position: worldPoint });
       setActiveCommentThreadId(null);
       setIsAiPanelOpen(false);
+      setIsNotificationsOpen(false);
       setIsHistoryOpen(false);
       setIsCommentsOpen(true);
       setToolMode("select");
@@ -864,6 +1013,7 @@ function BoardSessionView({
       setPendingCommentAnchor({ objectId: obj.id, objectLabel: label });
       setActiveCommentThreadId(null);
       setIsAiPanelOpen(false);
+      setIsNotificationsOpen(false);
       setIsHistoryOpen(false);
       setIsCommentsOpen(true);
     },
@@ -1582,6 +1732,7 @@ function BoardSessionView({
           onSelectThread={(threadId) => {
             setActiveCommentThreadId(threadId);
             setIsAiPanelOpen(false);
+            setIsNotificationsOpen(false);
             setIsHistoryOpen(false);
             setIsCommentsOpen(true);
           }}
@@ -1615,6 +1766,8 @@ function BoardSessionView({
           aiActiveCount={aiJobs.activeCount}
           isCommentsOpen={isCommentsOpen}
           openCommentCount={boardComments.openThreadCount}
+          isNotificationsOpen={isNotificationsOpen}
+          unreadNotificationCount={notifications.unreadCount}
           isHistoryOpen={isHistoryOpen}
           networkStatus={networkStatus}
           canUndo={historyState.canUndo}
@@ -1642,6 +1795,7 @@ function BoardSessionView({
           onToggleShortcuts={handleToggleShortcuts}
           onToggleAiPanel={handleToggleAiPanel}
           onToggleComments={handleToggleComments}
+          onToggleNotifications={handleToggleNotifications}
           onToggleHistory={handleToggleHistory}
           onOpenTemplates={() => setIsTemplatesOpen(true)}
           onFitToContent={handleFitToContent}
@@ -1730,6 +1884,28 @@ function BoardSessionView({
             setIsServerBoardsOpen(true);
           }}
           onClose={() => setIsCommentsOpen(false)}
+        />
+
+        <NotificationsPanel
+          isOpen={isNotificationsOpen}
+          isAuthenticated={notifications.isAuthenticated}
+          notifications={notifications.notifications}
+          unreadCount={notifications.unreadCount}
+          filter={notifications.filter}
+          loading={notifications.loading}
+          loadingMore={notifications.loadingMore}
+          error={notifications.error}
+          hasMore={notifications.hasMore}
+          onFilterChange={notifications.setFilter}
+          onMarkRead={(id) => void notifications.markRead(id)}
+          onMarkAllRead={() => void notifications.markAllRead()}
+          onSelectNotification={handleSelectNotification}
+          onLoadMore={() => void notifications.loadMore()}
+          onOpenSignIn={() => {
+            setIsNotificationsOpen(false);
+            setIsServerBoardsOpen(true);
+          }}
+          onClose={() => setIsNotificationsOpen(false)}
         />
 
         <HistoryPanel
@@ -1851,6 +2027,10 @@ function BoardSessionView({
         localBoardId={DEFAULT_BOARD_ID}
         activeServerBoardId={activeServerBoardId}
         pendingInviteToken={pendingInviteToken}
+        initialTab={serverBoardsInitialTab}
+        onClearInitialTab={() => setServerBoardsInitialTab(null)}
+        notifications={notifications}
+        onSelectNotification={handleSelectNotification}
         onClearPendingInviteToken={onClearPendingInviteToken}
         onClose={() => setIsServerBoardsOpen(false)}
         onOpenBoard={onOpenBoardMode}

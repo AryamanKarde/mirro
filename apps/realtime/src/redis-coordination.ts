@@ -5,10 +5,12 @@ import type {
   RealtimeBoardEvent,
   RealtimeCoordinationAdapter,
   RealtimeLogger,
+  UserNotificationCoordinationEvent,
 } from "./types.js";
 
 const CHANNEL_BOARD_EVENTS = "mirro:board-events";
 const CHANNEL_ACCESS_REVOCATIONS = "mirro:access-revocations";
+const CHANNEL_NOTIFICATIONS = "mirro:notifications";
 
 interface Envelope<T> {
   instanceId: string;
@@ -47,6 +49,7 @@ export async function createRedisCoordinationAdapter(
 
   const boardHandlers = new Set<(event: RealtimeBoardEvent) => void>();
   const revocationHandlers = new Set<(event: AccessRevocationEvent) => void>();
+  const notificationHandlers = new Set<(event: UserNotificationCoordinationEvent) => void>();
 
   subscriber.on("message", (channel: string, raw: string) => {
     try {
@@ -62,13 +65,21 @@ export async function createRedisCoordinationAdapter(
         for (const handler of revocationHandlers) {
           handler(parsed.payload as AccessRevocationEvent);
         }
+      } else if (channel === CHANNEL_NOTIFICATIONS) {
+        for (const handler of notificationHandlers) {
+          handler(parsed.payload as UserNotificationCoordinationEvent);
+        }
       }
     } catch {
       logger.warn("[realtime:redis] failed to parse pub/sub message", { channel });
     }
   });
 
-  await subscriber.subscribe(CHANNEL_BOARD_EVENTS, CHANNEL_ACCESS_REVOCATIONS);
+  await subscriber.subscribe(
+    CHANNEL_BOARD_EVENTS,
+    CHANNEL_ACCESS_REVOCATIONS,
+    CHANNEL_NOTIFICATIONS,
+  );
 
   return {
     async publishBoardEvent(event: RealtimeBoardEvent): Promise<void> {
@@ -99,9 +110,24 @@ export async function createRedisCoordinationAdapter(
       };
     },
 
+    async publishUserNotification(event: UserNotificationCoordinationEvent): Promise<void> {
+      const envelope: Envelope<UserNotificationCoordinationEvent> = { instanceId, payload: event };
+      await publisher.publish(CHANNEL_NOTIFICATIONS, JSON.stringify(envelope));
+    },
+
+    async subscribeUserNotifications(
+      handler: (event: UserNotificationCoordinationEvent) => void,
+    ): Promise<() => Promise<void>> {
+      notificationHandlers.add(handler);
+      return async () => {
+        notificationHandlers.delete(handler);
+      };
+    },
+
     async close(): Promise<void> {
       boardHandlers.clear();
       revocationHandlers.clear();
+      notificationHandlers.clear();
       await Promise.allSettled([subscriber.quit(), publisher.quit()]);
     },
   };

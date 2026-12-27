@@ -2,6 +2,7 @@ import type { BoardPrincipal } from "@mirro/auth";
 import type { Prisma, PrismaClient } from "@mirro/database";
 import type {
   CommentListQuery,
+  CommentRealtimeAction,
   CommentSummary,
   CreateCommentRequest,
   PaginationMeta,
@@ -18,13 +19,30 @@ import { buildPaginationMeta, toSkipTake } from "../lib/pagination.js";
 import { toCommentSummary } from "../lib/serializers.js";
 import type { ActivityService } from "./activity.service.js";
 import type { AuthorizationService, LoadedBoardAccessContext } from "./authorization.service.js";
-import type { NotificationService } from "./notification.service.js";
+import type { NotificationService, UserNotificationNotifier } from "./notification.service.js";
+
+/**
+ * Post-commit hook invoked after relational comment mutations commit so
+ * connected board rooms (and peer instances via Redis) refresh live.
+ */
+export interface BoardCommentChangeNotifier {
+  onCommentsChanged(
+    boardId: string,
+    event: {
+      action: CommentRealtimeAction;
+      commentId?: string;
+      parentId?: string | null;
+    },
+  ): Promise<void>;
+}
 
 export interface CommentServiceDeps {
   prisma: PrismaClient;
   authz: AuthorizationService;
   notificationService: NotificationService;
   activityService: ActivityService;
+  commentChangeNotifier?: BoardCommentChangeNotifier;
+  notificationNotifier?: UserNotificationNotifier;
 }
 
 const REPLY_SELECT = {
@@ -72,12 +90,45 @@ export class CommentService {
   private readonly authz: AuthorizationService;
   private readonly notificationService: NotificationService;
   private readonly activityService: ActivityService;
+  private readonly commentChangeNotifier: BoardCommentChangeNotifier | undefined;
+  private readonly notificationNotifier: UserNotificationNotifier | undefined;
 
   constructor(deps: CommentServiceDeps) {
     this.prisma = deps.prisma;
     this.authz = deps.authz;
     this.notificationService = deps.notificationService;
     this.activityService = deps.activityService;
+    this.commentChangeNotifier = deps.commentChangeNotifier;
+    this.notificationNotifier = deps.notificationNotifier;
+  }
+
+  private async emitCommentsChanged(
+    boardId: string,
+    event: {
+      action: CommentRealtimeAction;
+      commentId?: string;
+      parentId?: string | null;
+    },
+  ): Promise<void> {
+    if (!this.commentChangeNotifier) {
+      return;
+    }
+    try {
+      await this.commentChangeNotifier.onCommentsChanged(boardId, event);
+    } catch {
+      // Realtime fan-out failures must not fail an already-committed DB write.
+    }
+  }
+
+  private async emitNotificationsChanged(userIds: readonly string[]): Promise<void> {
+    if (!this.notificationNotifier || userIds.length === 0) {
+      return;
+    }
+    try {
+      await this.notificationNotifier.notifyUsers(userIds);
+    } catch {
+      // Realtime fan-out failures must not fail an already-committed DB write.
+    }
   }
 
   private assertNotArchived(context: LoadedBoardAccessContext): void {
@@ -266,13 +317,24 @@ export class CommentService {
 
       await this.notificationService.createMany(notificationsToSend, tx);
 
-      return tx.comment.findUniqueOrThrow({
+      const commentRow = await tx.comment.findUniqueOrThrow({
         where: { id: comment.id },
         select: COMMENT_SELECT,
       });
+      return {
+        commentRow,
+        notifiedUserIds: notificationsToSend.map((n) => n.userId),
+      };
     });
 
-    return toCommentSummary(created);
+    await this.emitCommentsChanged(boardId, {
+      action: "created",
+      commentId: created.commentRow.id,
+      parentId: created.commentRow.parentId,
+    });
+    await this.emitNotificationsChanged(created.notifiedUserIds);
+
+    return toCommentSummary(created.commentRow);
   }
 
   async updateComment(
@@ -359,13 +421,25 @@ export class CommentService {
         tx,
       );
 
-      return tx.comment.findUniqueOrThrow({
+      const commentRow = await tx.comment.findUniqueOrThrow({
         where: { id: existing.id },
         select: COMMENT_SELECT,
       });
+      const notifiedUserIds =
+        nextMentionIds !== null
+          ? nextMentionIds.filter((id) => id !== userId && !previousMentionIds.has(id))
+          : [];
+      return { commentRow, notifiedUserIds };
     });
 
-    return toCommentSummary(updated);
+    await this.emitCommentsChanged(boardId, {
+      action: "updated",
+      commentId: updated.commentRow.id,
+      parentId: updated.commentRow.parentId,
+    });
+    await this.emitNotificationsChanged(updated.notifiedUserIds);
+
+    return toCommentSummary(updated.commentRow);
   }
 
   async deleteComment(userId: string, boardId: string, commentId: string): Promise<void> {
@@ -396,6 +470,11 @@ export class CommentService {
         },
         tx,
       );
+    });
+
+    await this.emitCommentsChanged(boardId, {
+      action: "deleted",
+      commentId: existing.id,
     });
   }
 
@@ -442,6 +521,13 @@ export class CommentService {
       });
     });
 
+    if (!existing.resolvedAt) {
+      await this.emitCommentsChanged(boardId, {
+        action: "resolved",
+        commentId: updated.id,
+      });
+    }
+
     return toCommentSummary(updated);
   }
 
@@ -487,6 +573,13 @@ export class CommentService {
         select: COMMENT_SELECT,
       });
     });
+
+    if (existing.resolvedAt) {
+      await this.emitCommentsChanged(boardId, {
+        action: "reopened",
+        commentId: updated.id,
+      });
+    }
 
     return toCommentSummary(updated);
   }

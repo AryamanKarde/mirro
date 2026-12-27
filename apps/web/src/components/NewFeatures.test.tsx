@@ -7,6 +7,7 @@ import { TemplatePickerModal } from "./TemplatePickerModal.js";
 import { ExportModal } from "./ExportModal.js";
 import { HistoryPanel } from "./HistoryPanel.js";
 import { CommentsPanel } from "./CommentsPanel.js";
+import { NotificationsPanel } from "./NotificationsPanel.js";
 import type { MirroApiClient } from "../api/mirro-api-client.js";
 
 const mockApiClient = {} as MirroApiClient;
@@ -229,5 +230,131 @@ describe("New UI features (Templates, Exports, Offline, History, Comments)", () 
     expect(commentsHtml).toContain("Root comment text");
     expect(commentsHtml).toContain("Reply in thread");
     expect(commentsHtml).toContain("Resolve");
+  });
+
+  it("renders NotificationsPanel signed-out, empty, and unread states", () => {
+    const signedOutHtml = renderToStaticMarkup(
+      <NotificationsPanel
+        isOpen
+        isAuthenticated={false}
+        notifications={[]}
+        unreadCount={0}
+        filter="all"
+        loading={false}
+        loadingMore={false}
+        error={null}
+        hasMore={false}
+        onFilterChange={vi.fn()}
+        onMarkRead={vi.fn()}
+        onMarkAllRead={vi.fn()}
+        onSelectNotification={vi.fn()}
+        onLoadMore={vi.fn()}
+        onOpenSignIn={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(signedOutHtml).toContain("Sign in to receive notifications");
+
+    const emptyUnreadHtml = renderToStaticMarkup(
+      <NotificationsPanel
+        isOpen
+        isAuthenticated
+        notifications={[]}
+        unreadCount={0}
+        filter="unread"
+        loading={false}
+        loadingMore={false}
+        error={null}
+        hasMore={false}
+        onFilterChange={vi.fn()}
+        onMarkRead={vi.fn()}
+        onMarkAllRead={vi.fn()}
+        onSelectNotification={vi.fn()}
+        onLoadMore={vi.fn()}
+        onOpenSignIn={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(emptyUnreadHtml).toContain("You&#x27;re all caught up");
+
+    const listHtml = renderToStaticMarkup(
+      <NotificationsPanel
+        isOpen
+        isAuthenticated
+        notifications={[
+          {
+            id: "n1",
+            type: "COMMENT_MENTION",
+            actor: { id: "u1", displayName: "Alice" },
+            workspaceId: "ws1",
+            boardId: "b1",
+            commentId: "c1",
+            invitationId: null,
+            title: 'Mentioned on "Sprint Board"',
+            body: "@Bob please review",
+            metadata: { boardId: "b1", commentId: "c1" },
+            readAt: null,
+            createdAt: "2026-12-27T05:00:00.000Z",
+          },
+        ]}
+        unreadCount={1}
+        filter="all"
+        loading={false}
+        loadingMore={false}
+        error={null}
+        hasMore={false}
+        onFilterChange={vi.fn()}
+        onMarkRead={vi.fn()}
+        onMarkAllRead={vi.fn()}
+        onSelectNotification={vi.fn()}
+        onLoadMore={vi.fn()}
+        onOpenSignIn={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(listHtml).toContain("Mention");
+    expect(listHtml).toContain("@Bob please review");
+    expect(listHtml).toContain("Mark read");
+    expect(listHtml).toContain("Unread (1)");
+  });
+
+  it("renders TopToolbar notification bell badge only for non-guest users with unread items", () => {
+    const baseProps = {
+      boardTitle: "Sprint Board",
+      objectCount: 1,
+      snapEnabled: true,
+      isMiniMapOpen: false,
+      isShortcutsOpen: false,
+      canUndo: false,
+      canRedo: false,
+      undoLabel: null,
+      redoLabel: null,
+      persistenceStatus: "saved" as const,
+      persistenceError: null,
+      storageMode: "server" as const,
+      onRenameBoard: vi.fn(),
+      onUndo: vi.fn(),
+      onRedo: vi.fn(),
+      onToggleSnap: vi.fn(),
+      onToggleMiniMap: vi.fn(),
+      onToggleShortcuts: vi.fn(),
+      onToggleNotifications: vi.fn(),
+      onFitToContent: vi.fn(),
+      onSelectAll: vi.fn(),
+      onExportBoard: vi.fn(),
+      onImportBoardFile: vi.fn(),
+      onLoadSampleBoard: vi.fn(),
+      onClearBoard: vi.fn(),
+    };
+
+    const withUnread = renderToStaticMarkup(
+      <TopToolbar {...baseProps} unreadNotificationCount={3} />,
+    );
+    expect(withUnread).toContain("3 unread notifications");
+
+    const guestHtml = renderToStaticMarkup(
+      <TopToolbar {...baseProps} isGuestShare unreadNotificationCount={3} />,
+    );
+    expect(guestHtml).not.toContain("unread notifications");
   });
 });

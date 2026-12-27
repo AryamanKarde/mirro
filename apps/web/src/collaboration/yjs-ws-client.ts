@@ -5,6 +5,7 @@ import {
   type AwarenessCursor,
   type CollaboratorPresenceUser,
   type CollaboratorState,
+  type CommentRealtimeAction,
   type CreateWsTicketResponse,
   type RealtimeConnectionStatus,
   type RealtimeMetaMessage,
@@ -31,14 +32,27 @@ export interface KeyValueStorageLike {
   removeItem(key: string): void;
 }
 
-export interface YjsWsClientOptions {
+export interface CommentsChangedEvent {
+  readonly boardId: string;
+  readonly action: CommentRealtimeAction;
+  readonly commentId?: string;
+  readonly parentId?: string | null;
+}
+
+export interface YjsWsClientCallbacks {
+  readonly onVersionRestored?: (version: number, restoredFromVersion?: number) => void;
+  readonly onCommentsChanged?: (event: CommentsChangedEvent) => void;
+  readonly onNotificationCreated?: () => void;
+  readonly onReconnected?: () => void;
+}
+
+export interface YjsWsClientOptions extends YjsWsClientCallbacks {
   readonly boardId: string;
   readonly store: YjsBoardStore;
   readonly ticketProvider: WsTicketProvider;
   readonly wsUrl?: string;
   readonly draftStorage?: KeyValueStorageLike | null;
   readonly cursorThrottleMs?: number;
-  readonly onVersionRestored?: (version: number, restoredFromVersion?: number) => void;
 }
 
 export interface CollaborationSnapshot {
@@ -143,8 +157,12 @@ export class YjsWsClient {
   private readonly wsBaseUrl: string;
   private readonly draftStorage: KeyValueStorageLike | null;
   private readonly cursorThrottleMs: number;
-  private readonly onVersionRestored: YjsWsClientOptions["onVersionRestored"];
+  private onVersionRestored: YjsWsClientOptions["onVersionRestored"];
+  private onCommentsChanged: YjsWsClientOptions["onCommentsChanged"];
+  private onNotificationCreated: YjsWsClientOptions["onNotificationCreated"];
+  private onReconnected: YjsWsClientOptions["onReconnected"];
   private readonly listeners = new Set<CollaborationListener>();
+  private hasConnectedOnce = false;
 
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
@@ -244,6 +262,9 @@ export class YjsWsClient {
       "draftStorage" in options ? (options.draftStorage ?? null) : getDefaultDraftStorage();
     this.cursorThrottleMs = options.cursorThrottleMs ?? CURSOR_THROTTLE_MS;
     this.onVersionRestored = options.onVersionRestored;
+    this.onCommentsChanged = options.onCommentsChanged;
+    this.onNotificationCreated = options.onNotificationCreated;
+    this.onReconnected = options.onReconnected;
 
     // Restore any offline CRDT recovery draft so local edits merge on reconnect.
     this.loadOfflineDraft();
@@ -404,6 +425,13 @@ export class YjsWsClient {
     this.pushLocalAwareness(this.pendingCursor);
   }
 
+  setCallbacks(callbacks: YjsWsClientCallbacks): void {
+    this.onVersionRestored = callbacks.onVersionRestored;
+    this.onCommentsChanged = callbacks.onCommentsChanged;
+    this.onNotificationCreated = callbacks.onNotificationCreated;
+    this.onReconnected = callbacks.onReconnected;
+  }
+
   async connect(): Promise<void> {
     if (this.disposed) {
       return;
@@ -562,7 +590,9 @@ export class YjsWsClient {
 
   private handleMetaMessage(message: RealtimeMetaMessage): void {
     switch (message.type) {
-      case "connection_ready":
+      case "connection_ready": {
+        const isReconnect = this.hasConnectedOnce;
+        this.hasConnectedOnce = true;
         if (!message.canEdit) {
           this.hasOfflineEdits = false;
           this.clearOfflineDraft();
@@ -578,7 +608,11 @@ export class YjsWsClient {
           error: null,
         });
         this.pushLocalAwareness(this.pendingCursor);
+        if (isReconnect) {
+          this.onReconnected?.();
+        }
         break;
+      }
       case "sync_ack":
         this.clearOfflineDraft();
         this.updateSnapshot({
@@ -606,6 +640,17 @@ export class YjsWsClient {
           status: "connected",
         });
         this.onVersionRestored?.(message.version, message.restoredFromVersion);
+        break;
+      case "comments_changed":
+        this.onCommentsChanged?.({
+          boardId: message.boardId,
+          action: message.action,
+          ...(message.commentId !== undefined ? { commentId: message.commentId } : {}),
+          ...(message.parentId !== undefined ? { parentId: message.parentId } : {}),
+        });
+        break;
+      case "notification_created":
+        this.onNotificationCreated?.();
         break;
       case "error": {
         const isReadOnlyError = message.code === "READ_ONLY" || message.code === "BOARD_ARCHIVED";

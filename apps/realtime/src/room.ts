@@ -10,6 +10,7 @@ import {
   type AccessRevocationEvent,
   type BoardObject,
   type CollaboratorPresenceUser,
+  type CommentRealtimeAction,
   type RealtimeMetaMessage,
 } from "@mirro/shared";
 import * as decoding from "lib0/decoding";
@@ -760,6 +761,49 @@ export class BoardRoom {
     });
     for (const conn of this.connections) {
       sendBinary(conn.ws, notice);
+    }
+  }
+
+  /**
+   * Broadcasts a lightweight comment-change invalidation event to all active
+   * sockets in the room. Clients fetch authorized relational threads via REST.
+   */
+  broadcastCommentsChanged(event: {
+    action: CommentRealtimeAction;
+    commentId?: string;
+    parentId?: string | null;
+  }): void {
+    if (this.destroyed || this.connections.size === 0) {
+      return;
+    }
+    const payload = encodeMetaMessage({
+      type: "comments_changed",
+      boardId: this.boardId,
+      action: event.action,
+      ...(event.commentId !== undefined ? { commentId: event.commentId } : {}),
+      ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),
+    });
+    for (const conn of this.connections) {
+      sendBinary(conn.ws, payload);
+    }
+  }
+
+  /**
+   * Sends a lightweight notification signal strictly to authenticated user
+   * connections matching `userIds` (never share-link guests or other users).
+   */
+  notifyUserNotifications(userIdSet: ReadonlySet<string>, serverTime: string): void {
+    if (this.destroyed || this.connections.size === 0 || userIdSet.size === 0) {
+      return;
+    }
+    const payload = encodeMetaMessage({
+      type: "notification_created",
+      serverTime,
+    });
+    for (const conn of this.connections) {
+      if (conn.ctx.principalKind === "user" && userIdSet.has(conn.ctx.user.id)) {
+        sendBinary(conn.ws, payload);
+      }
     }
   }
 

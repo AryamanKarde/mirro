@@ -3,6 +3,7 @@ import type {
   BoardSummary,
   BoardTemplateId,
   InvitationSummary,
+  NotificationSummary,
   PublicUser,
   WorkspaceSummary,
 } from "@mirro/shared";
@@ -14,8 +15,12 @@ import {
   hasPendingLocalBoardMigration,
   migrateLocalBoardToServer,
 } from "../persistence/local-migration.js";
+import type { NotificationsController } from "../notifications/useNotifications.js";
 import { CloseIcon } from "./Icons.js";
+import { NotificationsListView } from "./NotificationsPanel.js";
 import { WorkspaceMembersModal } from "./WorkspaceMembersModal.js";
+
+export type ServerBoardsTab = "all" | "favorites" | "recent" | "archived" | "invitations" | "notifications";
 
 export interface ServerBoardsModalProps {
   isOpen: boolean;
@@ -24,13 +29,17 @@ export interface ServerBoardsModalProps {
   localBoardId: string;
   activeServerBoardId: string | null;
   pendingInviteToken?: string | null;
+  initialTab?: ServerBoardsTab | null;
+  onClearInitialTab?: () => void;
+  notifications?: NotificationsController;
+  onSelectNotification?: (notification: NotificationSummary) => void;
   onClearPendingInviteToken?: () => void;
   onClose: () => void;
   onOpenBoard: (boardId: string | null) => void;
   onNotify: (tone: "info" | "success" | "warning" | "error", text: string) => void;
 }
 
-type BoardViewTab = "all" | "favorites" | "recent" | "archived" | "invitations";
+type BoardViewTab = ServerBoardsTab;
 
 export function ServerBoardsModal({
   isOpen,
@@ -39,6 +48,10 @@ export function ServerBoardsModal({
   localBoardId,
   activeServerBoardId,
   pendingInviteToken = null,
+  initialTab = null,
+  onClearInitialTab,
+  notifications,
+  onSelectNotification,
   onClearPendingInviteToken,
   onClose,
   onOpenBoard,
@@ -76,6 +89,15 @@ export function ServerBoardsModal({
     const timer = window.setTimeout(() => setDebouncedSearch(searchInput.trim()), 200);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      queueMicrotask(() => {
+        setViewTab(initialTab);
+        onClearInitialTab?.();
+      });
+    }
+  }, [initialTab, isOpen, onClearInitialTab]);
 
   const loadAccountAndBoards = useCallback(async () => {
     if (!apiClient.hasAuth()) {
@@ -702,6 +724,16 @@ export function ServerBoardsModal({
                     ["recent", "Recent"],
                     ["archived", "Archived"],
                     ["invitations", pendingInviteCount > 0 ? `Invitations (${pendingInviteCount})` : "Invitations"],
+                    ...(notifications
+                      ? ([
+                          [
+                            "notifications",
+                            notifications.unreadCount > 0
+                              ? `Notifications (${notifications.unreadCount})`
+                              : "Notifications",
+                          ],
+                        ] as const)
+                      : []),
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -735,7 +767,28 @@ export function ServerBoardsModal({
               </div>
             </div>
 
-            {viewTab === "invitations" ? (
+            {viewTab === "notifications" && notifications ? (
+              <div className="share-modal-body">
+                <NotificationsListView
+                  isAuthenticated={notifications.isAuthenticated}
+                  notifications={notifications.notifications}
+                  unreadCount={notifications.unreadCount}
+                  filter={notifications.filter}
+                  loading={notifications.loading}
+                  loadingMore={notifications.loadingMore}
+                  error={notifications.error}
+                  hasMore={notifications.hasMore}
+                  onFilterChange={notifications.setFilter}
+                  onMarkRead={(id) => void notifications.markRead(id)}
+                  onMarkAllRead={() => void notifications.markAllRead()}
+                  onSelectNotification={(item) => {
+                    onSelectNotification?.(item);
+                  }}
+                  onLoadMore={() => void notifications.loadMore()}
+                  onOpenSignIn={() => setViewTab("all")}
+                />
+              </div>
+            ) : viewTab === "invitations" ? (
               <div className="share-modal-body">
                 <form className="server-create-row" onSubmit={(e) => void handleAcceptPastedToken(e)}>
                   <input

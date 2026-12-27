@@ -2,6 +2,7 @@ import type {
   AccessRevocationEvent,
   BoardObject,
   CollaboratorPresenceUser,
+  CommentRealtimeAction,
 } from "@mirro/shared";
 import type { MutationSource } from "@mirro/crdt";
 
@@ -99,15 +100,34 @@ export interface BoardRestoreCoordinationEvent {
   readonly restoredFromVersion?: number;
 }
 
+export interface CommentsChangedCoordinationEvent {
+  readonly type: "comments_changed";
+  readonly boardId: string;
+  readonly action: CommentRealtimeAction;
+  readonly commentId?: string;
+  readonly parentId?: string | null;
+}
+
+export interface UserNotificationCoordinationEvent {
+  readonly type: "notifications_changed";
+  readonly userIds: readonly string[];
+  readonly serverTime: string;
+}
+
 export type RealtimeBoardEvent =
   | BoardUpdateCoordinationEvent
-  | BoardRestoreCoordinationEvent;
+  | BoardRestoreCoordinationEvent
+  | CommentsChangedCoordinationEvent;
 
 export interface RealtimeCoordinationAdapter {
   publishBoardEvent(event: RealtimeBoardEvent): Promise<void>;
   subscribeBoardEvents(handler: (event: RealtimeBoardEvent) => void): Promise<() => Promise<void>>;
   publishRevocation(event: AccessRevocationEvent): Promise<void>;
   subscribeRevocations(handler: (event: AccessRevocationEvent) => void): Promise<() => Promise<void>>;
+  publishUserNotification(event: UserNotificationCoordinationEvent): Promise<void>;
+  subscribeUserNotifications(
+    handler: (event: UserNotificationCoordinationEvent) => void,
+  ): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
 

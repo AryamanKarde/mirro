@@ -273,4 +273,77 @@ describe("YjsWsClient read-only enforcement", () => {
     expect(storage.map.size).toBe(0);
     client.dispose();
   });
+
+  it("dispatches comments_changed, notification_created, and reconnect callbacks", async () => {
+    const store = createYjsBoardStore({ meta: { id: "b4" }, initialObjects: [] });
+    const onCommentsChanged = vi.fn();
+    const onNotificationCreated = vi.fn();
+    const onReconnected = vi.fn();
+    const client = new YjsWsClient({
+      boardId: "b4",
+      store,
+      wsUrl: "ws://localhost:4000/ws",
+      draftStorage: null,
+      onCommentsChanged,
+      onNotificationCreated,
+      onReconnected,
+      ticketProvider: {
+        createWsTicket: vi.fn(async (boardId: string) => ({
+          ticket: "t4",
+          expiresAt: "2026-12-27T01:00:00.000Z",
+          expiresInSeconds: 60,
+          wsPath: "/ws" as const,
+          boardId,
+          canEdit: true,
+        })),
+      },
+    });
+
+    await client.connect();
+    const ws = MockWebSocket.instances[0]!;
+    ws.simulateOpen();
+    ws.simulateMeta({
+      type: "connection_ready",
+      boardId: "b4",
+      version: 1,
+      serverTime: "2026-12-27T00:00:00.000Z",
+      canEdit: true,
+      canComment: true,
+      user: { id: "u1", displayName: "Alice", color: "#2563eb" },
+    });
+    expect(onReconnected).not.toHaveBeenCalled();
+
+    ws.simulateMeta({
+      type: "comments_changed",
+      boardId: "b4",
+      action: "created",
+      commentId: "c1",
+      parentId: null,
+    });
+    expect(onCommentsChanged).toHaveBeenCalledWith({
+      boardId: "b4",
+      action: "created",
+      commentId: "c1",
+      parentId: null,
+    });
+
+    ws.simulateMeta({
+      type: "notification_created",
+      serverTime: "2026-12-27T00:01:00.000Z",
+    });
+    expect(onNotificationCreated).toHaveBeenCalledTimes(1);
+
+    ws.simulateMeta({
+      type: "connection_ready",
+      boardId: "b4",
+      version: 2,
+      serverTime: "2026-12-27T00:02:00.000Z",
+      canEdit: true,
+      canComment: true,
+      user: { id: "u1", displayName: "Alice", color: "#2563eb" },
+    });
+    expect(onReconnected).toHaveBeenCalledTimes(1);
+
+    client.dispose();
+  });
 });

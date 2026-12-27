@@ -5,6 +5,7 @@ import type { BoardTransientStore } from "../canvas/transient-store.js";
 import {
   YjsWsClient,
   type CollaborationSnapshot,
+  type CommentsChangedEvent,
 } from "./yjs-ws-client.js";
 
 const LOCAL_SNAPSHOT: CollaborationSnapshot = {
@@ -29,6 +30,9 @@ export interface UseBoardCollaborationOptions {
   readonly transientStore: BoardTransientStore;
   readonly selectedObjectIds: readonly string[];
   readonly onVersionRestored?: (version: number, restoredFromVersion?: number) => void;
+  readonly onCommentsChanged?: (event: CommentsChangedEvent) => void;
+  readonly onNotificationCreated?: () => void;
+  readonly onReconnected?: () => void;
 }
 
 export interface BoardCollaborationHandle {
@@ -47,6 +51,9 @@ export function useBoardCollaboration({
   transientStore,
   selectedObjectIds,
   onVersionRestored,
+  onCommentsChanged,
+  onNotificationCreated,
+  onReconnected,
 }: UseBoardCollaborationOptions): BoardCollaborationHandle {
   const client = useMemo(() => {
     if (!boardId) {
@@ -56,11 +63,17 @@ export function useBoardCollaboration({
       boardId,
       store,
       ticketProvider: apiClient,
-      ...(onVersionRestored ? { onVersionRestored } : {}),
     });
-    // onVersionRestored is expected to be memoized; boardId uniquely scopes the client.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiClient, boardId, store]);
+
+  useEffect(() => {
+    client?.setCallbacks({
+      ...(onVersionRestored ? { onVersionRestored } : {}),
+      ...(onCommentsChanged ? { onCommentsChanged } : {}),
+      ...(onNotificationCreated ? { onNotificationCreated } : {}),
+      ...(onReconnected ? { onReconnected } : {}),
+    });
+  }, [client, onVersionRestored, onCommentsChanged, onNotificationCreated, onReconnected]);
 
   useEffect(() => {
     if (!client) {

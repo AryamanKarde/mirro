@@ -3237,6 +3237,9 @@ body,
   justify-content: center;
   pointer-events: none;
 }
+.toolbar-count-badge.is-alert {
+  background: #dc2626;
+}
 
 /* ===== Template Picker Modal ===== */
 .template-picker-modal {
@@ -3823,4 +3826,114 @@ body,
 }
 .accept-invite-actions {
   margin-top: 16px;
+}
+
+/* ===== Notifications Drawer & Modal Tab ===== */
+.notification-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.notification-tabs {
+  padding: 0;
+  border-bottom: none;
+}
+.notification-mark-all {
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+.notification-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.notification-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.notification-card.is-unread {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+}
+.notification-card:hover {
+  border-color: #94a3b8;
+}
+.notification-card-main {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 11px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font-family: inherit;
+}
+.notification-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.notification-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.notification-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #dc2626;
+  flex-shrink: 0;
+}
+.notification-type-pill {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+}
+.notification-card.is-unread .notification-type-pill {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+.notification-title {
+  font-size: 12.5px;
+  color: #0f172a;
+  line-height: 1.3;
+}
+.notification-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #334155;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.notification-actor {
+  font-size: 11px;
+  color: #64748b;
+}
+.notification-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 11px 8px;
+}
+.notification-load-more {
+  width: 100%;
+  margin-top: 4px;
 }

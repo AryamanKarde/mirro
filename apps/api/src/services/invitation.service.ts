@@ -22,13 +22,14 @@ import type { AccessRevocationNotifier } from "../lib/revocation.js";
 import { toInvitationSummary } from "../lib/serializers.js";
 import type { ActivityService } from "./activity.service.js";
 import type { AuthorizationService } from "./authorization.service.js";
-import type { NotificationService } from "./notification.service.js";
+import type { NotificationService, UserNotificationNotifier } from "./notification.service.js";
 
 export interface InvitationServiceDeps {
   prisma: PrismaClient;
   authz: AuthorizationService;
   revocationNotifier: AccessRevocationNotifier;
   notificationService: NotificationService;
+  notificationNotifier?: UserNotificationNotifier;
   activityService: ActivityService;
 }
 
@@ -77,6 +78,7 @@ export class InvitationService {
   private readonly authz: AuthorizationService;
   private readonly revocationNotifier: AccessRevocationNotifier;
   private readonly notificationService: NotificationService;
+  private readonly notificationNotifier: UserNotificationNotifier | undefined;
   private readonly activityService: ActivityService;
 
   constructor(deps: InvitationServiceDeps) {
@@ -84,7 +86,19 @@ export class InvitationService {
     this.authz = deps.authz;
     this.revocationNotifier = deps.revocationNotifier;
     this.notificationService = deps.notificationService;
+    this.notificationNotifier = deps.notificationNotifier;
     this.activityService = deps.activityService;
+  }
+
+  private async emitNotificationsChanged(userIds: readonly string[]): Promise<void> {
+    if (!this.notificationNotifier || userIds.length === 0) {
+      return;
+    }
+    try {
+      await this.notificationNotifier.notifyUsers(userIds);
+    } catch {
+      // Realtime fan-out failures must not fail an already-committed DB write.
+    }
   }
 
   async createWorkspaceInvitation(
@@ -226,6 +240,10 @@ export class InvitationService {
       return invitation;
     });
 
+    if (existingUser) {
+      await this.emitNotificationsChanged([existingUser.id]);
+    }
+
     return {
       invitation: toInvitationSummary(created, now),
       token: rawToken,
@@ -361,6 +379,10 @@ export class InvitationService {
 
       return invitation;
     });
+
+    if (existingUser) {
+      await this.emitNotificationsChanged([existingUser.id]);
+    }
 
     return {
       invitation: toInvitationSummary(created, now),
@@ -799,6 +821,10 @@ export class InvitationService {
 
       return { row, workspaceId };
     });
+
+    if (invitation.invitedById && invitation.invitedById !== actorUserId) {
+      await this.emitNotificationsChanged([invitation.invitedById]);
+    }
 
     await this.revocationNotifier.notify({
       type: "role_assignment_changed",

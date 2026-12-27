@@ -42,10 +42,10 @@ import {
   type BoardDocumentChangeNotifier,
 } from "./services/board-document.service.js";
 import { BoardService } from "./services/board.service.js";
-import { CommentService } from "./services/comment.service.js";
+import { CommentService, type BoardCommentChangeNotifier } from "./services/comment.service.js";
 import { EvalService } from "./services/eval.service.js";
 import { InvitationService } from "./services/invitation.service.js";
-import { NotificationService } from "./services/notification.service.js";
+import { NotificationService, type UserNotificationNotifier } from "./services/notification.service.js";
 import { WorkspaceService } from "./services/workspace.service.js";
 import { WsTicketService } from "./services/ws-ticket.service.js";
 
@@ -61,6 +61,8 @@ export interface CreateAppDeps {
   revocationNotifier?: AccessRevocationNotifier;
   boardDocumentPersistence?: BoardDocumentPersistence;
   documentChangeNotifier?: BoardDocumentChangeNotifier;
+  commentChangeNotifier?: BoardCommentChangeNotifier;
+  notificationNotifier?: UserNotificationNotifier;
   aiQueue?: AiJobQueue;
   wsTicketService?: WsTicketService;
   authz?: AuthorizationService;
@@ -107,6 +109,7 @@ export function createApp(deps: CreateAppDeps): Express {
     authz,
     revocationNotifier,
     notificationService,
+    ...(deps.notificationNotifier ? { notificationNotifier: deps.notificationNotifier } : {}),
     activityService,
   });
   const boardDocumentService = new BoardDocumentService({
@@ -122,6 +125,7 @@ export function createApp(deps: CreateAppDeps): Express {
     revocationNotifier,
     boardDocumentService,
     notificationService,
+    ...(deps.notificationNotifier ? { notificationNotifier: deps.notificationNotifier } : {}),
     activityService,
     config,
   });
@@ -130,12 +134,15 @@ export function createApp(deps: CreateAppDeps): Express {
     authz,
     revocationNotifier,
     notificationService,
+    ...(deps.notificationNotifier ? { notificationNotifier: deps.notificationNotifier } : {}),
     activityService,
   });
   const commentService = new CommentService({
     prisma,
     authz,
     notificationService,
+    ...(deps.notificationNotifier ? { notificationNotifier: deps.notificationNotifier } : {}),
+    ...(deps.commentChangeNotifier ? { commentChangeNotifier: deps.commentChangeNotifier } : {}),
     activityService,
   });
   const aiQueue = deps.aiQueue ?? createAiJobQueue(config.redisUrl, config.aiQueueName);
@@ -147,6 +154,7 @@ export function createApp(deps: CreateAppDeps): Express {
     activityService,
     config,
     ...(deps.documentChangeNotifier ? { changeNotifier: deps.documentChangeNotifier } : {}),
+    ...(deps.commentChangeNotifier ? { commentChangeNotifier: deps.commentChangeNotifier } : {}),
   });
 
   const logger = deps.logger ?? createLogger({ level: config.logLevel, service: "api" });

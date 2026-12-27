@@ -47,7 +47,7 @@ import { toBoardSummary, toPublicUser, toShareLinkSummary } from "../lib/seriali
 import type { ActivityService } from "./activity.service.js";
 import type { AuthorizationService } from "./authorization.service.js";
 import type { BoardDocumentService } from "./board-document.service.js";
-import type { NotificationService } from "./notification.service.js";
+import type { NotificationService, UserNotificationNotifier } from "./notification.service.js";
 
 export interface BoardServiceDeps {
   prisma: PrismaClient;
@@ -55,6 +55,7 @@ export interface BoardServiceDeps {
   revocationNotifier: AccessRevocationNotifier;
   boardDocumentService: BoardDocumentService;
   notificationService?: NotificationService;
+  notificationNotifier?: UserNotificationNotifier;
   activityService?: ActivityService;
   config?: ApiConfig;
 }
@@ -173,6 +174,7 @@ export class BoardService {
   private readonly revocationNotifier: AccessRevocationNotifier;
   private readonly boardDocumentService: BoardDocumentService;
   private readonly notificationService: NotificationService | undefined;
+  private readonly notificationNotifier: UserNotificationNotifier | undefined;
   private readonly activityService: ActivityService | undefined;
   private readonly config: ApiConfig | undefined;
 
@@ -182,8 +184,20 @@ export class BoardService {
     this.revocationNotifier = deps.revocationNotifier;
     this.boardDocumentService = deps.boardDocumentService;
     this.notificationService = deps.notificationService;
+    this.notificationNotifier = deps.notificationNotifier;
     this.activityService = deps.activityService;
     this.config = deps.config;
+  }
+
+  private async emitNotificationsChanged(userIds: readonly string[]): Promise<void> {
+    if (!this.notificationNotifier || userIds.length === 0) {
+      return;
+    }
+    try {
+      await this.notificationNotifier.notifyUsers(userIds);
+    } catch {
+      // Realtime fan-out failures must not fail an already-committed DB write.
+    }
   }
 
   private async resolveBoardRoleIds(roleCodes: readonly BoardRole[]) {
@@ -629,6 +643,7 @@ export class BoardService {
       }
 
       const previousMode = lockedBoard.accessMode;
+      let notifiedUserIds: string[] = [];
       const updated = await tx.board.update({
         where: { id: boardId },
         data: {
@@ -709,8 +724,9 @@ export class BoardService {
         ]);
         recipients.delete(userId);
         if (recipients.size > 0) {
+          notifiedUserIds = Array.from(recipients);
           await this.notificationService?.createMany(
-            Array.from(recipients).map((recipientId) => ({
+            notifiedUserIds.map((recipientId) => ({
               userId: recipientId,
               actorId: userId,
               type: "BOARD_SHARING_CHANGED" as const,
@@ -741,8 +757,10 @@ export class BoardService {
         );
       }
 
-      return { updated, modeChanged, revokedShareLinkIds };
+      return { updated, modeChanged, revokedShareLinkIds, notifiedUserIds };
     });
+
+    await this.emitNotificationsChanged(result.notifiedUserIds);
 
     const occurredAt = new Date().toISOString();
     if (result.revokedShareLinkIds.length > 0) {
@@ -1162,6 +1180,10 @@ export class BoardService {
       return grant;
     });
 
+    if (targetUser.id !== actorUserId) {
+      await this.emitNotificationsChanged([targetUser.id]);
+    }
+
     const isWorkspaceMember =
       (await this.prisma.workspaceMembership.findUnique({
         where: {
@@ -1279,6 +1301,10 @@ export class BoardService {
         select: { updatedAt: true },
       });
     });
+
+    if (target.userId !== actorUserId) {
+      await this.emitNotificationsChanged([target.userId]);
+    }
 
     const isWorkspaceMember =
       (await this.prisma.workspaceMembership.findUnique({
@@ -1421,6 +1447,10 @@ export class BoardService {
         );
       }
     });
+
+    if (target.userId !== actorUserId) {
+      await this.emitNotificationsChanged([target.userId]);
+    }
 
     await this.revocationNotifier.notify({
       type: "board_grant_removed",

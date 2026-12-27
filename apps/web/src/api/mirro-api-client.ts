@@ -108,6 +108,7 @@ export class MirroApiClient {
   private accessToken: string | null = null;
   private refreshPromise: Promise<boolean> | null = null;
   private guestShareTokens = new Map<string, string>();
+  private authListeners = new Set<() => void>();
 
   constructor(options?: MirroApiClientOptions) {
     this.baseUrl = (options?.baseUrl ?? getDefaultBaseUrl()).replace(/\/+$/, "");
@@ -128,19 +129,31 @@ export class MirroApiClient {
   }
 
   setAccessToken(token: string | null): void {
+    const changed = this.accessToken !== token;
     this.accessToken = token;
-    if (!this.tokenStorage) {
-      return;
-    }
-    try {
-      if (token) {
-        this.tokenStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
-      } else {
-        this.tokenStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    if (this.tokenStorage) {
+      try {
+        if (token) {
+          this.tokenStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
+        } else {
+          this.tokenStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage errors; token stays in memory.
       }
-    } catch {
-      // Ignore storage errors; token stays in memory.
     }
+    if (changed) {
+      for (const listener of this.authListeners) {
+        listener();
+      }
+    }
+  }
+
+  subscribeAuth(listener: () => void): () => void {
+    this.authListeners.add(listener);
+    return () => {
+      this.authListeners.delete(listener);
+    };
   }
 
   hasAuth(): boolean {

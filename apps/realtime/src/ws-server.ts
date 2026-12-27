@@ -4,6 +4,7 @@ import {
   getCollaboratorColor,
   type AccessRevocationEvent,
   type BoardObject,
+  type CommentRealtimeAction,
 } from "@mirro/shared";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server as HttpServer } from "node:http";
@@ -69,6 +70,19 @@ export interface RealtimeWebSocketServer {
     title: string | undefined,
     version: number,
     restoredFromVersion?: number,
+    publishToPeers?: boolean,
+  ): Promise<void>;
+  notifyCommentsChanged(
+    boardId: string,
+    event: {
+      action: CommentRealtimeAction;
+      commentId?: string;
+      parentId?: string | null;
+    },
+    publishToPeers?: boolean,
+  ): Promise<void>;
+  notifyUsersNotificationsChanged(
+    userIds: readonly string[],
     publishToPeers?: boolean,
   ): Promise<void>;
   handleRevocation(event: AccessRevocationEvent, publishToPeers?: boolean): Promise<void>;
@@ -399,6 +413,12 @@ export function attachRealtimeWebSocketServer(
           event.version,
           event.restoredFromVersion,
         );
+      } else if (event.type === "comments_changed") {
+        room.broadcastCommentsChanged({
+          action: event.action,
+          ...(event.commentId !== undefined ? { commentId: event.commentId } : {}),
+          ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),
+        });
       }
     };
 
@@ -418,6 +438,23 @@ export function attachRealtimeWebSocketServer(
       .then((unsub) => coordinationUnsubscribers.push(unsub))
       .catch((err: unknown) => {
         logger.warn("[realtime] Failed to subscribe to access revocations", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+
+    void coordination
+      .subscribeUserNotifications((event) => {
+        if (event.userIds.length === 0) {
+          return;
+        }
+        const userIdSet = new Set(event.userIds);
+        for (const room of rooms.values()) {
+          room.notifyUserNotifications(userIdSet, event.serverTime);
+        }
+      })
+      .then((unsub) => coordinationUnsubscribers.push(unsub))
+      .catch((err: unknown) => {
+        logger.warn("[realtime] Failed to subscribe to notification events", {
           error: err instanceof Error ? err.message : String(err),
         });
       });
@@ -478,6 +515,65 @@ export function attachRealtimeWebSocketServer(
           .catch((err: unknown) => {
             logger.warn("[realtime] Failed to publish restore event", {
               boardId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+    },
+
+    async notifyCommentsChanged(
+      boardId: string,
+      event: {
+        action: CommentRealtimeAction;
+        commentId?: string;
+        parentId?: string | null;
+      },
+      publishToPeers = true,
+    ): Promise<void> {
+      const room = rooms.get(boardId);
+      if (room) {
+        room.broadcastCommentsChanged(event);
+      }
+      if (publishToPeers && options.coordination) {
+        await options.coordination
+          .publishBoardEvent({
+            type: "comments_changed",
+            boardId,
+            action: event.action,
+            ...(event.commentId !== undefined ? { commentId: event.commentId } : {}),
+            ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),
+          })
+          .catch((err: unknown) => {
+            logger.warn("[realtime] Failed to publish comment change event", {
+              boardId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+    },
+
+    async notifyUsersNotificationsChanged(
+      userIds: readonly string[],
+      publishToPeers = true,
+    ): Promise<void> {
+      const uniqueIds = Array.from(new Set(userIds.filter((id) => id.length > 0)));
+      if (uniqueIds.length === 0) {
+        return;
+      }
+      const serverTime = new Date().toISOString();
+      const userIdSet = new Set(uniqueIds);
+      for (const room of rooms.values()) {
+        room.notifyUserNotifications(userIdSet, serverTime);
+      }
+      if (publishToPeers && options.coordination) {
+        await options.coordination
+          .publishUserNotification({
+            type: "notifications_changed",
+            userIds: uniqueIds,
+            serverTime,
+          })
+          .catch((err: unknown) => {
+            logger.warn("[realtime] Failed to publish notification event", {
               error: err instanceof Error ? err.message : String(err),
             });
           });
