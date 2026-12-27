@@ -10,6 +10,8 @@ describe("App smoke test", () => {
 
     expect(html).toContain("Untitled board");
     expect(html).toContain("Local");
+    expect(html).toContain("Undo");
+    expect(html).toContain("Redo");
     expect(html).toContain("Board menu");
     expect(html).toContain("Snapping on");
     expect(html).toContain("Keyboard shortcuts");

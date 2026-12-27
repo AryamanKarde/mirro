@@ -3,6 +3,7 @@ import type {
   BoardObjectType,
   ConnectorArrowStyle,
   ConnectorLineStyle,
+  ConnectorRouteType,
   ShapeKind,
   TextAlign,
 } from "./types.js";
@@ -35,6 +36,11 @@ export const NUDGE_STEP = 1;
 export const NUDGE_STEP_LARGE = 10;
 export const DRAG_THRESHOLD_PX = 3;
 export const SNAP_THRESHOLD_PX = 6;
+export const CONNECTOR_SNAP_THRESHOLD_PX = 18;
+export const CONNECTOR_CARDINAL_SNAP_PX = 12;
+export const CONNECTOR_ROUTE_CLEARANCE = 24;
+export const CONNECTOR_CORNER_RADIUS = 8;
+export const ROUNDED_RECT_CORNER_RADIUS = 12;
 export const MIN_FONT_SIZE = 10;
 export const MAX_FONT_SIZE = 72;
 export const DEFAULT_STICKY_NOTE_FONT_SIZE = 14;
@@ -124,6 +130,7 @@ export const DEFAULT_CONNECTOR: Readonly<{
   lineStyle: ConnectorLineStyle;
   startArrow: ConnectorArrowStyle;
   endArrow: ConnectorArrowStyle;
+  routeType: ConnectorRouteType;
 }> = {
   length: 160,
   strokeColor: "#475569",
@@ -131,6 +138,7 @@ export const DEFAULT_CONNECTOR: Readonly<{
   lineStyle: "solid",
   startArrow: "none",
   endArrow: "arrow",
+  routeType: "straight",
 };
 
 export const DEFAULT_FRAME: Readonly<{

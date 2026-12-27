@@ -1,9 +1,8 @@
 import type { TextAlign } from "@mirro/canvas-engine";
-import { Handle, Position } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
-import { useBoardInteraction } from "../BoardInteractionContext.js";
+import { useBoardInteraction, useBoardNodeFlags } from "../BoardInteractionContext.js";
 import type { StickyNoteNodeData } from "../mappers.js";
 
 function getTextDecoration(underline?: boolean, strikethrough?: boolean): string | undefined {
@@ -68,9 +67,6 @@ function StickyNoteEditor({
 function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "sticky_note">>) {
   const { object } = data;
   const {
-    selectedObjectIds,
-    activeDragObjectIds,
-    editingObjectId,
     isSelectMode,
     onObjectPointerDown,
     onObjectContextMenu,
@@ -78,10 +74,7 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
     onCommitObject,
     onFinishEdit,
   } = useBoardInteraction();
-
-  const isSelected = selectedObjectIds.has(object.id);
-  const isDragging = activeDragObjectIds.has(object.id);
-  const isEditing = editingObjectId === object.id;
+  const { isSelected, isDragging, isEditing } = useBoardNodeFlags(object.id);
   const isLocked = Boolean(object.locked);
   const align: TextAlign = object.align ?? "left";
   const textStyle: CSSProperties = {
@@ -142,20 +135,6 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
           {object.text || "Double-click to edit"}
         </span>
       )}
-      <Handle
-        type="target"
-        position={Position.Left}
-        id="left"
-        className="board-hidden-handle"
-        isConnectable={false}
-      />
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="right"
-        className="board-hidden-handle"
-        isConnectable={false}
-      />
     </div>
   );
 }

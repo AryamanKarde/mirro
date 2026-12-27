@@ -1,67 +1,48 @@
 import type { BoardObjectUpdateEntry } from "./board-store.js";
+import { buildObjectsByIdMap, computeAttachedConnectorUpdates } from "./connector-geometry.js";
 import { getRectBounds } from "./geometry.js";
 import type { Point, Rect } from "./geometry.js";
 import { computeConnectorBounds } from "./object-factory.js";
-import { isAnchoredConnector } from "./object-interactions.js";
 import { getBoardObjectBounds } from "./types.js";
 import type { BoardObject } from "./types.js";
 
 export type AlignDirection = "left" | "center" | "right" | "top" | "middle" | "bottom";
 export type DistributeAxis = "horizontal" | "vertical";
 
+function isAnchoredInMap(
+  object: BoardObject,
+  objectsById: ReadonlyMap<string, BoardObject>,
+): boolean {
+  if (object.type !== "connector" || !object.sourceId || !object.targetId) {
+    return false;
+  }
+  const source = objectsById.get(object.sourceId);
+  const target = objectsById.get(object.targetId);
+  return Boolean(source && source.type !== "connector" && target && target.type !== "connector");
+}
+
 function applyPerObjectDeltas(
   objects: readonly BoardObject[],
   deltasById: ReadonlyMap<string, Point>,
   now: string,
+  objectsById?: ReadonlyMap<string, BoardObject>,
 ): BoardObjectUpdateEntry[] {
   if (deltasById.size === 0) {
     return [];
   }
 
-  const objectsById = new Map<string, BoardObject>();
-  for (const object of objects) {
-    objectsById.set(object.id, object);
-  }
-
+  const lookup = objectsById ?? buildObjectsByIdMap(objects);
+  const movedNonConnectorIds = new Set<string>();
+  const postMoveObjectsById = new Map<string, BoardObject>();
   const updates: BoardObjectUpdateEntry[] = [];
 
   for (const object of objects) {
+    const delta = deltasById.get(object.id);
     if (object.type === "connector") {
-      if (isAnchoredConnector(object, objects) && object.sourceId && object.targetId) {
-        const sourceDelta = deltasById.get(object.sourceId);
-        const targetDelta = deltasById.get(object.targetId);
-        if (!sourceDelta && !targetDelta) {
-          continue;
-        }
-        const source = objectsById.get(object.sourceId);
-        const target = objectsById.get(object.targetId);
-        const dxS = sourceDelta?.x ?? 0;
-        const dyS = sourceDelta?.y ?? 0;
-        const dxT = targetDelta?.x ?? 0;
-        const dyT = targetDelta?.y ?? 0;
-        const nextStart: Point = source
-          ? { x: source.x + source.width + dxS, y: source.y + source.height / 2 + dyS }
-          : { x: object.start.x + dxS, y: object.start.y + dyS };
-        const nextEnd: Point = target
-          ? { x: target.x + dxT, y: target.y + target.height / 2 + dyT }
-          : { x: object.end.x + dxT, y: object.end.y + dyT };
-        const bounds = computeConnectorBounds(nextStart, nextEnd);
-        updates.push({
-          id: object.id,
-          patch: {
-            start: nextStart,
-            end: nextEnd,
-            x: bounds.x,
-            y: bounds.y,
-            width: bounds.width,
-            height: bounds.height,
-            updatedAt: now,
-          },
-        });
+      postMoveObjectsById.set(object.id, object);
+      if (isAnchoredInMap(object, lookup)) {
         continue;
       }
-
-      const delta = deltasById.get(object.id);
       if (!delta || object.locked || (delta.x === 0 && delta.y === 0)) {
         continue;
       }
@@ -83,19 +64,35 @@ function applyPerObjectDeltas(
       continue;
     }
 
-    const delta = deltasById.get(object.id);
     if (!delta || object.locked || (delta.x === 0 && delta.y === 0)) {
+      postMoveObjectsById.set(object.id, object);
       continue;
     }
+    const moved = {
+      ...object,
+      x: object.x + delta.x,
+      y: object.y + delta.y,
+      updatedAt: now,
+    };
+    movedNonConnectorIds.add(object.id);
+    postMoveObjectsById.set(object.id, moved);
     updates.push({
       id: object.id,
       patch: {
-        x: object.x + delta.x,
-        y: object.y + delta.y,
+        x: moved.x,
+        y: moved.y,
         updatedAt: now,
       },
     });
   }
+
+  const connectorUpdates = computeAttachedConnectorUpdates(
+    objects,
+    movedNonConnectorIds,
+    now,
+    postMoveObjectsById,
+  );
+  updates.push(...connectorUpdates);
 
   return updates;
 }
@@ -133,12 +130,13 @@ export function computeAlignUpdates(
     return [];
   }
 
+  const objectsById = buildObjectsByIdMap(objects);
   const deltasById = new Map<string, Point>();
   for (const object of selected) {
     if (object.locked) {
       continue;
     }
-    if (object.type === "connector" && isAnchoredConnector(object, objects)) {
+    if (isAnchoredInMap(object, objectsById)) {
       continue;
     }
     const rect = boundsById.get(object.id);
@@ -177,7 +175,7 @@ export function computeAlignUpdates(
     }
   }
 
-  return applyPerObjectDeltas(objects, deltasById, now);
+  return applyPerObjectDeltas(objects, deltasById, now, objectsById);
 }
 
 /**
@@ -195,13 +193,10 @@ export function computeDistributeUpdates(
     return [];
   }
 
+  const objectsById = buildObjectsByIdMap(objects);
   const selectedSet = new Set(selectedIds);
   const candidates = objects
-    .filter(
-      (object) =>
-        selectedSet.has(object.id) &&
-        !(object.type === "connector" && isAnchoredConnector(object, objects)),
-    )
+    .filter((object) => selectedSet.has(object.id) && !isAnchoredInMap(object, objectsById))
     .map((object) => ({ object, bounds: getBoardObjectBounds(object) }));
 
   if (candidates.length < 3) {
@@ -277,5 +272,5 @@ export function computeDistributeUpdates(
     });
   }
 
-  return applyPerObjectDeltas(objects, deltasById, now);
+  return applyPerObjectDeltas(objects, deltasById, now, objectsById);
 }

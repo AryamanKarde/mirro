@@ -1,3 +1,11 @@
+import {
+  buildObjectsByIdMap,
+  findBestAttachmentTarget,
+  getObjectRectOrUndefined,
+  resolveAnchorFromTarget,
+  resolveConnectorEndpoints,
+} from "./connector-geometry.js";
+import { routeConnector } from "./connector-routing.js";
 import { isPointInRect } from "./geometry.js";
 import type { Point, Rect } from "./geometry.js";
 import {
@@ -15,9 +23,11 @@ import { getBoardObjectBounds } from "./types.js";
 import type {
   BoardObject,
   BoardObjectType,
+  ConnectorAnchor,
   ConnectorArrowStyle,
   ConnectorLineStyle,
   ConnectorObject,
+  ConnectorRouteType,
   FrameObject,
   ShapeKind,
   ShapeObject,
@@ -98,6 +108,9 @@ export interface ConnectorInput {
   endArrow?: ConnectorArrowStyle;
   sourceId?: string;
   targetId?: string;
+  startAnchor?: ConnectorAnchor;
+  endAnchor?: ConnectorAnchor;
+  routeType?: ConnectorRouteType;
 }
 
 export interface FrameInput {
@@ -121,6 +134,12 @@ export interface ToolPlacementInput {
   /** Optional explicit connector endpoints/anchors overriding hit-testing. */
   sourceId?: string;
   targetId?: string;
+  startAnchor?: ConnectorAnchor;
+  endAnchor?: ConnectorAnchor;
+  routeType?: ConnectorRouteType;
+  /** Optional zoom-aware snap radii in world units for connector creation. */
+  snapThresholdWorld?: number;
+  cardinalSnapWorld?: number;
 }
 
 let fallbackIdCounter = 0;
@@ -415,6 +434,9 @@ export function createConnector(
     endArrow: input.endArrow ?? DEFAULT_CONNECTOR.endArrow,
     ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
     ...(input.targetId !== undefined ? { targetId: input.targetId } : {}),
+    ...(input.startAnchor !== undefined ? { startAnchor: { ...input.startAnchor } } : {}),
+    ...(input.endAnchor !== undefined ? { endAnchor: { ...input.endAnchor } } : {}),
+    ...(input.routeType !== undefined ? { routeType: input.routeType } : {}),
   };
 }
 
@@ -485,39 +507,83 @@ export function createBoardObjectForTool(
     const dy = rawEnd ? rawEnd.y - input.start.y : 0;
     const distance = Math.hypot(dx, dy);
 
-    const resolvedEnd: Point =
-      rawEnd && distance >= MIN_CONNECTOR_LENGTH
-        ? { x: rawEnd.x, y: rawEnd.y }
-        : { x: input.start.x + DEFAULT_CONNECTOR.length, y: input.start.y };
+    const hasDraggedEnd = Boolean(rawEnd && distance >= MIN_CONNECTOR_LENGTH);
+    const resolvedRawEnd: Point = hasDraggedEnd && rawEnd
+      ? { x: rawEnd.x, y: rawEnd.y }
+      : { x: input.start.x + DEFAULT_CONNECTOR.length, y: input.start.y };
 
-    const hitOptions: HitTestOptions = { excludeTypes: ["connector", "frame"] };
+    const snapThresholdWorld = input.snapThresholdWorld ?? 0;
+    const cardinalSnapWorld = input.cardinalSnapWorld ?? 0;
+
     const sourceHit =
       input.sourceId === undefined
-        ? findObjectAtPoint(input.start, existing, hitOptions)
-        : undefined;
+        ? findBestAttachmentTarget(input.start, existing, {
+            thresholdWorld: snapThresholdWorld,
+            cardinalSnapWorld,
+          })
+        : null;
+
+    const sourceId = input.sourceId ?? sourceHit?.objectId;
+    const startAnchor =
+      input.startAnchor ??
+      (sourceHit ? resolveAnchorFromTarget(sourceHit, cardinalSnapWorld) : undefined);
+
     const targetHit =
-      input.targetId === undefined && rawEnd && distance >= MIN_CONNECTOR_LENGTH
-        ? findObjectAtPoint(resolvedEnd, existing, hitOptions)
+      input.targetId === undefined && hasDraggedEnd
+        ? findBestAttachmentTarget(resolvedRawEnd, existing, {
+            thresholdWorld: snapThresholdWorld,
+            cardinalSnapWorld,
+            excludeIds: sourceId ? [sourceId] : undefined,
+          })
+        : null;
+
+    const rawTargetId = input.targetId ?? targetHit?.objectId;
+    const targetId = rawTargetId && rawTargetId !== sourceId ? rawTargetId : undefined;
+    const endAnchor =
+      targetId !== undefined
+        ? (input.endAnchor ??
+          (targetHit && targetHit.objectId === targetId
+            ? resolveAnchorFromTarget(targetHit, cardinalSnapWorld)
+            : undefined))
         : undefined;
 
-    const sourceId = input.sourceId ?? sourceHit?.id;
-    const rawTargetId = input.targetId ?? targetHit?.id;
-    const targetId = rawTargetId && rawTargetId !== sourceId ? rawTargetId : undefined;
-    const midPoint: Point = {
-      x: (input.start.x + resolvedEnd.x) / 2,
-      y: (input.start.y + resolvedEnd.y) / 2,
-    };
-    const parentFrame = findContainingFrame(midPoint, existing);
-
-    return createConnector(
+    const initialConnector = createConnector(
       {
-        start: input.start,
-        end: resolvedEnd,
-        ...(parentFrame ? { parentId: parentFrame.id } : {}),
-        ...(sourceId && targetId ? { sourceId, targetId } : {}),
+        start: sourceHit ? sourceHit.point : input.start,
+        end: targetHit && targetId ? targetHit.point : resolvedRawEnd,
+        ...(sourceId !== undefined ? { sourceId } : {}),
+        ...(targetId !== undefined ? { targetId } : {}),
+        ...(sourceId !== undefined && startAnchor !== undefined ? { startAnchor } : {}),
+        ...(targetId !== undefined && endAnchor !== undefined ? { endAnchor } : {}),
+        ...(input.routeType !== undefined ? { routeType: input.routeType } : {}),
       },
       context,
     );
+
+    const objectsById = buildObjectsByIdMap(existing);
+    const resolvedEndpoints = resolveConnectorEndpoints(initialConnector, objectsById);
+    const routed = routeConnector(resolvedEndpoints, {
+      routeType: initialConnector.routeType ?? DEFAULT_CONNECTOR.routeType,
+      sourceBounds: getObjectRectOrUndefined(resolvedEndpoints.sourceObject),
+      targetBounds: getObjectRectOrUndefined(resolvedEndpoints.targetObject),
+    });
+
+    const midPoint: Point = {
+      x: (resolvedEndpoints.start.x + resolvedEndpoints.end.x) / 2,
+      y: (resolvedEndpoints.start.y + resolvedEndpoints.end.y) / 2,
+    };
+    const parentFrame = findContainingFrame(midPoint, existing);
+
+    return {
+      ...initialConnector,
+      start: resolvedEndpoints.start,
+      end: resolvedEndpoints.end,
+      x: routed.bounds.x,
+      y: routed.bounds.y,
+      width: routed.bounds.width,
+      height: routed.bounds.height,
+      ...(parentFrame ? { parentId: parentFrame.id } : {}),
+    };
   }
 
   switch (tool) {

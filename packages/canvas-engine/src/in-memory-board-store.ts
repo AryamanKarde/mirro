@@ -16,6 +16,8 @@ function cloneBoardObject<T extends BoardObject>(object: T): T {
       ...object,
       start: { ...object.start },
       end: { ...object.end },
+      ...(object.startAnchor ? { startAnchor: { ...object.startAnchor } } : {}),
+      ...(object.endAnchor ? { endAnchor: { ...object.endAnchor } } : {}),
     };
   }
   return { ...object };
@@ -62,9 +64,11 @@ export class InMemoryBoardStore implements BoardStore {
   }
 
   private buildSnapshot(): BoardSnapshot {
+    // Structural sharing: objects stored internally are already defensively cloned on write,
+    // so unchanged object references stay stable across commits for O(1) diffing and memoization.
     return {
       meta: { ...this.meta },
-      objects: this.objects.map(cloneBoardObject),
+      objects: this.objects.slice(),
       version: this.version,
     };
   }
@@ -123,27 +127,35 @@ export class InMemoryBoardStore implements BoardStore {
       type: current.type,
     } as BoardObject;
 
-    if ("parentId" in patch && patch.parentId === undefined) {
-      delete updated.parentId;
-    }
-    if ("locked" in patch && patch.locked === undefined) {
-      delete updated.locked;
+    const updatedRecord = updated as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(patch)) {
+      if (key !== "id" && key !== "type" && value === undefined) {
+        delete updatedRecord[key];
+      }
     }
 
     if (updated.type === "connector") {
       updated.start = { ...updated.start };
       updated.end = { ...updated.end };
-      if ("sourceId" in patch && patch.sourceId === undefined) {
-        delete updated.sourceId;
+      if (updated.startAnchor) {
+        updated.startAnchor = { ...updated.startAnchor };
       }
-      if ("targetId" in patch && patch.targetId === undefined) {
-        delete updated.targetId;
+      if (updated.endAnchor) {
+        updated.endAnchor = { ...updated.endAnchor };
       }
-      const bounds = computeConnectorBounds(updated.start, updated.end);
-      updated.x = bounds.x;
-      updated.y = bounds.y;
-      updated.width = bounds.width;
-      updated.height = bounds.height;
+      const patchRecord = patch as Record<string, unknown>;
+      const hasExplicitBounds =
+        typeof patchRecord["x"] === "number" &&
+        typeof patchRecord["y"] === "number" &&
+        typeof patchRecord["width"] === "number" &&
+        typeof patchRecord["height"] === "number";
+      if (!hasExplicitBounds && ("start" in patchRecord || "end" in patchRecord)) {
+        const bounds = computeConnectorBounds(updated.start, updated.end);
+        updated.x = bounds.x;
+        updated.y = bounds.y;
+        updated.width = bounds.width;
+        updated.height = bounds.height;
+      }
     }
 
     return updated;

@@ -150,4 +150,69 @@ describe("drag-gesture helpers", () => {
       height: 50,
     });
   });
+
+  it("dynamically updates attached connectors during box drag and resize previews", () => {
+    const a: BoardObject = {
+      id: "a",
+      type: "shape",
+      shapeKind: "rectangle",
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 80,
+      zIndex: 0,
+      fillColor: "#eef2ff",
+      strokeColor: "#6366f1",
+      strokeWidth: 2,
+      updatedAt: TS,
+      updatedBy: "u1",
+    };
+    const b: BoardObject = {
+      ...a,
+      id: "b",
+      x: 200,
+      y: 0,
+    };
+    const conn: ConnectorObject = {
+      id: "c",
+      type: "connector",
+      x: 100,
+      y: 40,
+      width: 100,
+      height: 1,
+      zIndex: -100,
+      start: { x: 100, y: 40 },
+      end: { x: 200, y: 40 },
+      sourceId: "a",
+      targetId: "b",
+      strokeColor: "#475569",
+      strokeWidth: 2,
+      lineStyle: "solid",
+      startArrow: "none",
+      endArrow: "arrow",
+      updatedAt: TS,
+      updatedBy: "u1",
+    };
+
+    const drag = makeDrag({ objectIds: ["b"], delta: { x: -200, y: 200 }, hasMoved: true });
+    const dragged = applyTransientPreviews([a, b, conn], drag, null);
+    const draggedConn = dragged[2] as ConnectorObject;
+    expect(draggedConn.start).toEqual({ x: 50, y: 80 });
+    expect(draggedConn.end).toEqual({ x: 50, y: 200 });
+
+    const resize: ResizePreviewState = {
+      kind: "box",
+      pointerId: 1,
+      objectId: "a",
+      handle: "e",
+      startWorld: { x: 100, y: 40 },
+      initialRect: { x: 0, y: 0, width: 100, height: 80 },
+      currentRect: { x: 0, y: 0, width: 140, height: 80 },
+      minSize: { width: 40, height: 40 },
+    };
+    const resized = applyTransientPreviews([a, b, conn], null, resize);
+    const resizedConn = resized[2] as ConnectorObject;
+    expect(resizedConn.start).toEqual({ x: 140, y: 40 });
+    expect(resizedConn.end).toEqual({ x: 200, y: 40 });
+  });
 });

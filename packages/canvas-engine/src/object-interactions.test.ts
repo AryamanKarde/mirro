@@ -4,6 +4,7 @@ import {
   computeBringForwardUpdates,
   computeLockUpdates,
   computeMoveUpdates,
+  computeResizeObjectUpdates,
   computeResizedConnectorEndpoints,
   computeResizedRect,
   computeSendBackwardUpdates,
@@ -196,6 +197,44 @@ describe("object movement helpers", () => {
     const connUpdate = updates.find((u) => u.id === "c1")?.patch as Partial<ConnectorObject>;
     expect(connUpdate.start).toEqual({ x: 150, y: 55 });
     expect(connUpdate.end).toEqual({ x: 250, y: 55 });
+
+    // Moving source directly below target dynamically switches attachment to top/bottom faces
+    const belowUpdates = computeMoveUpdates(
+      [source, target, anchored],
+      ["s1"],
+      { x: 200, y: 160 },
+      NOW,
+    );
+    const reoriented = belowUpdates.find((u) => u.id === "c1")?.patch as Partial<ConnectorObject>;
+    expect(reoriented.start).toEqual({ x: 250, y: 160 }); // top of moved source
+    expect(reoriented.end).toEqual({ x: 250, y: 60 }); // bottom of stationary target
+  });
+
+  it("updates attached connectors when resizing a connected shape", () => {
+    const circle = makeShape("circle", {
+      shapeKind: "ellipse",
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+    });
+    const box = makeShape("box", { x: 250, y: 0, width: 100, height: 100 });
+    const conn = makeConnector("c1", {
+      sourceId: "circle",
+      targetId: "box",
+      start: { x: 100, y: 50 },
+      end: { x: 250, y: 50 },
+    });
+
+    const updates = computeResizeObjectUpdates(
+      [circle, box, conn],
+      "circle",
+      { x: 0, y: 0, width: 160, height: 100 },
+      NOW,
+    );
+    const connUpdate = updates.find((u) => u.id === "c1")?.patch as Partial<ConnectorObject>;
+    expect(connUpdate.start).toEqual({ x: 160, y: 50 });
+    expect(connUpdate.end).toEqual({ x: 250, y: 50 });
   });
 
   it("returns no updates for zero delta or empty selection", () => {

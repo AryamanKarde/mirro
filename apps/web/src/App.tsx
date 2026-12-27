@@ -1,22 +1,29 @@
 import {
   DUPLICATE_OFFSET,
+  buildObjectsByIdMap,
   cloneObjectsForPaste,
   computeAlignUpdates,
   computeBringForwardUpdates,
   computeBringToFrontUpdates,
-  computeConnectorBounds,
+  computeDetachedConnectorUpdatesForDeletedIds,
   computeDistributeUpdates,
   computeLockUpdates,
   computeMoveUpdates,
+  computeObjectChangeConnectorUpdates,
+  computeResizeObjectUpdates,
   computeSendBackwardUpdates,
   computeSendToBackUpdates,
+  createBoardHistory,
   createBoardObjectForTool,
   createInMemoryBoardStore,
   filterExistingIds,
   getBoardObjectBounds,
   getDeletableObjectIds,
+  getObjectRectOrUndefined,
   getRectBounds,
   getSelectionLockState,
+  resolveConnectorEndpoints,
+  routeConnector,
   worldToScreen,
 } from "@mirro/canvas-engine";
 import type {
@@ -30,7 +37,12 @@ import type {
   Rect,
 } from "@mirro/canvas-engine";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { BoardViewportHandle, ContextMenuRequest, ToolMode } from "./canvas/canvas-adapter.js";
+import type {
+  BoardViewportHandle,
+  ConnectorConnectionPatch,
+  ContextMenuRequest,
+  ToolMode,
+} from "./canvas/canvas-adapter.js";
 import type { BoardClipboardState } from "./canvas/interaction-state.js";
 import { cloneForClipboard, getPasteOffset } from "./canvas/interaction-state.js";
 import type { ShortcutAction } from "./canvas/interactions.js";
@@ -46,8 +58,30 @@ import { EmptyBoardState } from "./components/EmptyBoardState.js";
 import { KeyboardShortcutsModal } from "./components/KeyboardShortcutsModal.js";
 import { MiniMapNavigator } from "./components/MiniMapNavigator.js";
 import { ObjectToolbar } from "./components/ObjectToolbar.js";
+import { ToastNotice } from "./components/ToastNotice.js";
+import type { ToastMessage, ToastTone } from "./components/ToastNotice.js";
 import { TopToolbar } from "./components/TopToolbar.js";
 import { ZoomControls } from "./components/ZoomControls.js";
+import { downloadBoardJson, readBoardJsonFile } from "./persistence/board-io.js";
+import { createLocalBoardRepository } from "./persistence/local-board-repository.js";
+import { useBoardPersistence } from "./persistence/useBoardPersistence.js";
+import type { PersistenceStatus } from "./persistence/useBoardPersistence.js";
+
+const DEFAULT_BOARD_ID = "mirro-foundation-board";
+const DEFAULT_BOARD_TITLE = "Untitled board";
+const TOAST_AUTO_DISMISS_MS = 4000;
+const DEFAULT_BOARD_REPOSITORY = createLocalBoardRepository();
+
+const COALESCEABLE_STYLE_KEYS = new Set([
+  "backgroundColor",
+  "textColor",
+  "fillColor",
+  "strokeColor",
+  "borderColor",
+  "color",
+  "strokeWidth",
+  "fontSize",
+]);
 
 function getInitialMiniMapOpen(): boolean {
   if (typeof window === "undefined" || !window.matchMedia) {
@@ -56,27 +90,162 @@ function getInitialMiniMapOpen(): boolean {
   return window.matchMedia("(min-width: 1100px)").matches;
 }
 
-export function App() {
-  const store = useMemo(
-    () =>
-      createInMemoryBoardStore({
+function getPatchHistoryMeta(patch: BoardObjectPatch): {
+  label: string;
+  coalesceKey?: string;
+} {
+  const keys = Object.keys(patch).filter((key) => key !== "updatedAt" && key !== "updatedBy");
+  if (keys.length === 1 && keys[0] === "title") {
+    return { label: "Rename frame", coalesceKey: "title" };
+  }
+  if (keys.length === 1 && keys[0] === "text") {
+    return { label: "Edit text" };
+  }
+  if (keys.length > 0 && keys.every((key) => COALESCEABLE_STYLE_KEYS.has(key))) {
+    return { label: "Update style", coalesceKey: `style:${[...keys].sort().join(",")}` };
+  }
+  return { label: "Update object" };
+}
+
+interface InitialBoardBootstrap {
+  repository: ReturnType<typeof createLocalBoardRepository>;
+  store: ReturnType<typeof createInMemoryBoardStore>;
+  initialStatus: PersistenceStatus;
+  initialError: string | null;
+  initialToast: ToastMessage | null;
+}
+
+function createInitialBoardBootstrap(
+  repository: ReturnType<typeof createLocalBoardRepository>,
+): InitialBoardBootstrap {
+  const isBrowser = typeof window !== "undefined";
+  const loadResult = isBrowser ? repository.loadSync(DEFAULT_BOARD_ID) : { status: "not_found" as const };
+
+  if (loadResult.status === "found") {
+    return {
+      repository,
+      store: createInMemoryBoardStore({
         meta: {
-          id: "mirro-foundation-board",
-          title: "Untitled board",
+          ...loadResult.board.meta,
+          id: DEFAULT_BOARD_ID,
+        },
+        initialObjects: loadResult.board.objects,
+      }),
+      initialStatus: "saved",
+      initialError: null,
+      initialToast: loadResult.migrated
+        ? {
+            id: 1,
+            tone: "info",
+            text: "Your saved board was upgraded to the latest schema version.",
+          }
+        : null,
+    };
+  }
+
+  if (loadResult.status === "corrupted") {
+    return {
+      repository,
+      store: createInMemoryBoardStore({
+        meta: {
+          id: DEFAULT_BOARD_ID,
+          title: DEFAULT_BOARD_TITLE,
         },
         initialObjects: SAMPLE_BOARD_OBJECTS,
       }),
-    [],
-  );
+      initialStatus: "idle",
+      initialError: null,
+      initialToast: {
+        id: 1,
+        tone: "warning",
+        text: "Saved board data could not be restored. Loaded the starter board instead.",
+      },
+    };
+  }
 
+  if (loadResult.status === "error") {
+    return {
+      repository,
+      store: createInMemoryBoardStore({
+        meta: {
+          id: DEFAULT_BOARD_ID,
+          title: DEFAULT_BOARD_TITLE,
+        },
+        initialObjects: SAMPLE_BOARD_OBJECTS,
+      }),
+      initialStatus: "error",
+      initialError: loadResult.error,
+      initialToast: null,
+    };
+  }
+
+  return {
+    repository,
+    store: createInMemoryBoardStore({
+      meta: {
+        id: DEFAULT_BOARD_ID,
+        title: DEFAULT_BOARD_TITLE,
+      },
+      initialObjects: SAMPLE_BOARD_OBJECTS,
+    }),
+    initialStatus: "idle",
+    initialError: null,
+    initialToast: null,
+  };
+}
+
+export function App() {
+  const [bootstrap] = useState<InitialBoardBootstrap>(() =>
+    createInitialBoardBootstrap(DEFAULT_BOARD_REPOSITORY),
+  );
+  const repository = DEFAULT_BOARD_REPOSITORY;
+  const baseStore = bootstrap.store;
+
+  const history = useMemo(() => createBoardHistory(baseStore, { maxEntries: 100 }), [baseStore]);
+  const store = history.trackedStore;
   const transientStore = useMemo(() => createBoardTransientStore(), []);
 
-  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
-  const getSnapshot = useCallback(() => store.getSnapshot(), [store]);
+  const subscribe = useCallback((listener: () => void) => baseStore.subscribe(listener), [baseStore]);
+  const getSnapshot = useCallback(() => baseStore.getSnapshot(), [baseStore]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  const historyState = useSyncExternalStore(
+    history.subscribe,
+    history.getState,
+    history.getState,
+  );
+
+  const persistence = useBoardPersistence({
+    store: baseStore,
+    repository,
+    debounceMs: 300,
+    initialStatus: bootstrap.initialStatus,
+    initialError: bootstrap.initialError,
+  });
 
   const viewportRef = useRef<BoardViewportHandle | null>(null);
   const clipboardRef = useRef<BoardClipboardState | null>(null);
+  const nextToastIdRef = useRef(2);
+  const fitRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (fitRafRef.current !== null) {
+        window.cancelAnimationFrame(fitRafRef.current);
+        fitRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleFitToContent = useCallback(() => {
+    if (fitRafRef.current !== null) {
+      window.cancelAnimationFrame(fitRafRef.current);
+    }
+    fitRafRef.current = window.requestAnimationFrame(() => {
+      fitRafRef.current = null;
+      viewportRef.current?.fitToContent();
+    });
+  }, []);
 
   const [toolMode, setToolMode] = useState<ToolMode>("select");
   const [gridMode, setGridMode] = useState<GridMode>("dots");
@@ -87,6 +256,26 @@ export function App() {
   const [hasClipboard, setHasClipboard] = useState(false);
   const [selectedObjectIds, setSelectedObjectIds] = useState<readonly string[]>([]);
   const [editingObjectId, setEditingObjectId] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(bootstrap.initialToast);
+
+  const showToast = useCallback((tone: ToastTone, text: string) => {
+    setToast({ id: nextToastIdRef.current++, tone, text });
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    setToast(null);
+  }, []);
+
+  // Auto-dismiss transient info/success notifications.
+  useEffect(() => {
+    if (!toast || toast.tone === "error" || toast.tone === "warning") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setToast((current) => (current?.id === toast.id ? null : current));
+    }, TOAST_AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   // Auto-collapse mini-map when narrowing viewport below desktop threshold.
   useEffect(() => {
@@ -143,32 +332,115 @@ export function App() {
 
   const handleRenameBoard = useCallback(
     (title: string) => {
-      store.updateBoardMeta({ title, updatedAt: new Date().toISOString() });
+      history.transaction(
+        "Rename board",
+        () => {
+          store.updateBoardMeta({ title, updatedAt: new Date().toISOString() });
+        },
+        { coalesceKey: "meta:title" },
+      );
     },
-    [store],
+    [history, store],
   );
 
+  const handleUndo = useCallback(() => {
+    const undone = history.undo();
+    if (undone !== null) {
+      setEditingObjectId(null);
+      setContextMenu(null);
+    }
+  }, [history]);
+
+  const handleRedo = useCallback(() => {
+    const redone = history.redo();
+    if (redone !== null) {
+      setEditingObjectId(null);
+      setContextMenu(null);
+    }
+  }, [history]);
+
   const handleClearBoard = useCallback(() => {
-    store.clear();
+    history.transaction("Clear board", () => {
+      store.clear();
+    });
     setSelectedObjectIds([]);
     setEditingObjectId(null);
     setContextMenu(null);
     setToolMode("select");
-  }, [store]);
+  }, [history, store]);
 
   const handleLoadSampleBoard = useCallback(() => {
-    store.replaceObjects(SAMPLE_BOARD_OBJECTS);
+    history.transaction("Load sample board", () => {
+      store.replaceObjects(SAMPLE_BOARD_OBJECTS);
+    });
     setSelectedObjectIds([]);
     setEditingObjectId(null);
     setContextMenu(null);
     setToolMode("select");
-    window.requestAnimationFrame(() => {
-      viewportRef.current?.fitToContent();
-    });
-  }, [store]);
+    scheduleFitToContent();
+  }, [history, scheduleFitToContent, store]);
+
+  const handleExportBoard = useCallback(() => {
+    try {
+      const filename = downloadBoardJson(baseStore.getSnapshot());
+      showToast("success", `Exported ${filename}`);
+    } catch (error) {
+      showToast(
+        "error",
+        error instanceof Error ? `Export failed: ${error.message}` : "Export failed.",
+      );
+    }
+  }, [baseStore, showToast]);
+
+  const handleImportBoardFile = useCallback(
+    async (file: File) => {
+      const result = await readBoardJsonFile(file);
+      if (!result.ok) {
+        showToast("error", `Import failed: ${result.error}`);
+        return;
+      }
+
+      const imported = result.snapshot;
+      history.transaction("Import board", () => {
+        store.replaceObjects(imported.objects);
+        store.updateBoardMeta({
+          title: imported.meta.title,
+          updatedAt: new Date().toISOString(),
+        });
+      });
+
+      setSelectedObjectIds([]);
+      setEditingObjectId(null);
+      setContextMenu(null);
+      setToolMode("select");
+      showToast(
+        "success",
+        `Imported "${imported.meta.title}" (${imported.objects.length} ${imported.objects.length === 1 ? "object" : "objects"})`,
+      );
+      scheduleFitToContent();
+    },
+    [history, scheduleFitToContent, showToast, store],
+  );
 
   const handleSelectedObjectIdsChange = useCallback((ids: readonly string[]) => {
-    setSelectedObjectIds(ids);
+    setSelectedObjectIds((current) => {
+      if (current === ids) {
+        return current;
+      }
+      if (current.length === ids.length) {
+        let same = true;
+        for (let i = 0; i < current.length; i += 1) {
+          if (current[i] !== ids[i]) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          return current;
+        }
+      }
+      return ids;
+    });
   }, []);
 
   const handleUpdateObject = useCallback(
@@ -180,71 +452,172 @@ export function App() {
       if (target.locked && !("locked" in patch && patch.locked === false)) {
         return;
       }
-      store.updateObject(id, { ...patch, updatedAt: new Date().toISOString() });
+      const meta = getPatchHistoryMeta(patch);
+      history.transaction(
+        meta.label,
+        () => {
+          const allObjects = store.getObjects();
+          const now = new Date().toISOString();
+          const nextPatch: BoardObjectPatch = { ...patch, updatedAt: now };
+          if (target.type === "connector" && "routeType" in patch) {
+            const objectsById = buildObjectsByIdMap(allObjects);
+            const draft = { ...target, ...nextPatch };
+            const resolved = resolveConnectorEndpoints(draft, objectsById);
+            const routed = routeConnector(resolved, {
+              routeType: draft.routeType ?? "straight",
+              sourceBounds: getObjectRectOrUndefined(resolved.sourceObject),
+              targetBounds: getObjectRectOrUndefined(resolved.targetObject),
+            });
+            store.updateObject(id, {
+              ...nextPatch,
+              start: resolved.start,
+              end: resolved.end,
+              x: routed.bounds.x,
+              y: routed.bounds.y,
+              width: routed.bounds.width,
+              height: routed.bounds.height,
+            });
+            return;
+          }
+          const connectorUpdates =
+            target.type !== "connector"
+              ? computeObjectChangeConnectorUpdates(allObjects, id, nextPatch, now)
+              : [];
+          if (connectorUpdates.length > 0) {
+            store.updateObjects([{ id, patch: nextPatch }, ...connectorUpdates]);
+          } else {
+            store.updateObject(id, nextPatch);
+          }
+        },
+        meta.coalesceKey ? { coalesceKey: `${id}:${meta.coalesceKey}` } : undefined,
+      );
     },
-    [store],
+    [history, store],
   );
 
   const handleMoveObjects = useCallback(
-    (targetIds: readonly string[], delta: Point) => {
+    (targetIds: readonly string[], delta: Point, coalesceKey?: string) => {
       const updates = computeMoveUpdates(store.getObjects(), targetIds, delta);
       if (updates.length > 0) {
-        store.updateObjects(updates);
+        history.transaction(
+          updates.length === 1 ? "Move object" : "Move objects",
+          () => {
+            store.updateObjects(updates);
+          },
+          coalesceKey ? { coalesceKey } : undefined,
+        );
       }
     },
-    [store],
+    [history, store],
   );
 
   const handleResizeObject = useCallback(
     (id: string, rect: Rect) => {
-      const target = store.getObjectById(id);
-      if (!target || target.type === "connector" || target.locked) {
+      const updates = computeResizeObjectUpdates(
+        store.getObjects(),
+        id,
+        rect,
+        new Date().toISOString(),
+      );
+      if (updates.length === 0) {
         return;
       }
-      store.updateObject(id, {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        updatedAt: new Date().toISOString(),
+      history.transaction("Resize object", () => {
+        store.updateObjects(updates);
       });
     },
-    [store],
+    [history, store],
   );
 
   const handleResizeConnector = useCallback(
-    (id: string, start: Point, end: Point) => {
-      const target = store.getObjectById(id);
+    (id: string, start: Point, end: Point, connectionPatch?: ConnectorConnectionPatch) => {
+      const allObjects = store.getObjects();
+      const target = allObjects.find((object) => object.id === id);
       if (!target || target.type !== "connector" || target.locked) {
         return;
       }
-      const bounds = computeConnectorBounds(start, end);
-      store.updateObject(id, {
+      const now = new Date().toISOString();
+      const draft = {
+        ...target,
         start,
         end,
-        x: bounds.x,
-        y: bounds.y,
-        width: bounds.width,
-        height: bounds.height,
-        updatedAt: new Date().toISOString(),
+        ...(connectionPatch
+          ? {
+              sourceId: connectionPatch.sourceId,
+              targetId: connectionPatch.targetId,
+              startAnchor: connectionPatch.startAnchor,
+              endAnchor: connectionPatch.endAnchor,
+            }
+          : {}),
+      };
+      if (connectionPatch) {
+        if (connectionPatch.sourceId === undefined) delete draft.sourceId;
+        if (connectionPatch.targetId === undefined) delete draft.targetId;
+        if (connectionPatch.startAnchor === undefined) delete draft.startAnchor;
+        if (connectionPatch.endAnchor === undefined) delete draft.endAnchor;
+      }
+      const objectsById = buildObjectsByIdMap(allObjects);
+      const resolved = resolveConnectorEndpoints(draft, objectsById);
+      const routed = routeConnector(resolved, {
+        routeType: draft.routeType ?? "straight",
+        sourceBounds: getObjectRectOrUndefined(resolved.sourceObject),
+        targetBounds: getObjectRectOrUndefined(resolved.targetObject),
+      });
+
+      const label =
+        connectionPatch &&
+        (connectionPatch.sourceId !== target.sourceId ||
+          connectionPatch.targetId !== target.targetId)
+          ? "Reconnect connector"
+          : "Resize connector";
+
+      history.transaction(label, () => {
+        store.updateObject(id, {
+          start: resolved.start,
+          end: resolved.end,
+          x: routed.bounds.x,
+          y: routed.bounds.y,
+          width: routed.bounds.width,
+          height: routed.bounds.height,
+          ...(connectionPatch
+            ? {
+                sourceId: connectionPatch.sourceId,
+                targetId: connectionPatch.targetId,
+                startAnchor: connectionPatch.startAnchor,
+                endAnchor: connectionPatch.endAnchor,
+              }
+            : {}),
+          updatedAt: now,
+        });
       });
     },
-    [store],
+    [history, store],
   );
 
   const handleDeleteSelected = useCallback(() => {
     if (validSelectedIds.length === 0) {
       return;
     }
-    const deletableIds = getDeletableObjectIds(store.getObjects(), validSelectedIds);
+    const allObjects = store.getObjects();
+    const deletableIds = getDeletableObjectIds(allObjects, validSelectedIds);
     if (deletableIds.length === 0) {
       return;
     }
-    store.deleteObjects(deletableIds);
+    const detachUpdates = computeDetachedConnectorUpdatesForDeletedIds(
+      allObjects,
+      deletableIds,
+      new Date().toISOString(),
+    );
+    history.transaction(deletableIds.length === 1 ? "Delete object" : "Delete objects", () => {
+      if (detachUpdates.length > 0) {
+        store.updateObjects(detachUpdates);
+      }
+      store.deleteObjects(deletableIds);
+    });
     const deletedSet = new Set(deletableIds);
     setSelectedObjectIds((current) => current.filter((id) => !deletedSet.has(id)));
     setEditingObjectId((current) => (current && deletedSet.has(current) ? null : current));
-  }, [store, validSelectedIds]);
+  }, [history, store, validSelectedIds]);
 
   const handleCopySelected = useCallback(() => {
     const nextClipboard = cloneForClipboard(store.getObjects(), validSelectedIds);
@@ -268,11 +641,13 @@ export function App() {
       return;
     }
     clipboardRef.current = { ...clip, pasteCount: clip.pasteCount + 1 };
-    store.addObjects(pasted);
+    history.transaction(pasted.length === 1 ? "Paste object" : "Paste objects", () => {
+      store.addObjects(pasted);
+    });
     setToolMode("select");
     setEditingObjectId(null);
     setSelectedObjectIds(pasted.map((object) => object.id));
-  }, [store]);
+  }, [history, store]);
 
   const handleDuplicateSelected = useCallback(() => {
     if (selectedObjects.length === 0) {
@@ -285,11 +660,13 @@ export function App() {
     if (cloned.length === 0) {
       return;
     }
-    store.addObjects(cloned);
+    history.transaction(cloned.length === 1 ? "Duplicate object" : "Duplicate objects", () => {
+      store.addObjects(cloned);
+    });
     setToolMode("select");
     setEditingObjectId(null);
     setSelectedObjectIds(cloned.map((object) => object.id));
-  }, [selectedObjects, store]);
+  }, [history, selectedObjects, store]);
 
   const handleSelectAll = useCallback(() => {
     const allIds = store.getObjects().map((object) => object.id);
@@ -301,61 +678,75 @@ export function App() {
   const handleBringForward = useCallback(() => {
     const updates = computeBringForwardUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
-      store.updateObjects(updates);
+      history.transaction("Bring forward", () => {
+        store.updateObjects(updates);
+      });
     }
-  }, [store, validSelectedIds]);
+  }, [history, store, validSelectedIds]);
 
   const handleSendBackward = useCallback(() => {
     const updates = computeSendBackwardUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
-      store.updateObjects(updates);
+      history.transaction("Send backward", () => {
+        store.updateObjects(updates);
+      });
     }
-  }, [store, validSelectedIds]);
+  }, [history, store, validSelectedIds]);
 
   const handleBringToFront = useCallback(() => {
     const updates = computeBringToFrontUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
-      store.updateObjects(updates);
+      history.transaction("Bring to front", () => {
+        store.updateObjects(updates);
+      });
     }
-  }, [store, validSelectedIds]);
+  }, [history, store, validSelectedIds]);
 
   const handleSendToBack = useCallback(() => {
     const updates = computeSendToBackUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
-      store.updateObjects(updates);
+      history.transaction("Send to back", () => {
+        store.updateObjects(updates);
+      });
     }
-  }, [store, validSelectedIds]);
+  }, [history, store, validSelectedIds]);
 
   const handleAlign = useCallback(
     (direction: AlignDirection) => {
       const updates = computeAlignUpdates(store.getObjects(), validSelectedIds, direction);
       if (updates.length > 0) {
-        store.updateObjects(updates);
+        history.transaction(`Align ${direction}`, () => {
+          store.updateObjects(updates);
+        });
       }
     },
-    [store, validSelectedIds],
+    [history, store, validSelectedIds],
   );
 
   const handleDistribute = useCallback(
     (axis: DistributeAxis) => {
       const updates = computeDistributeUpdates(store.getObjects(), validSelectedIds, axis);
       if (updates.length > 0) {
-        store.updateObjects(updates);
+        history.transaction(`Distribute ${axis}`, () => {
+          store.updateObjects(updates);
+        });
       }
     },
-    [store, validSelectedIds],
+    [history, store, validSelectedIds],
   );
 
   const handleToggleLock = useCallback(() => {
     const nextLocked = selectionLockState !== "all";
     const updates = computeLockUpdates(store.getObjects(), validSelectedIds, nextLocked);
     if (updates.length > 0) {
-      store.updateObjects(updates);
+      history.transaction(nextLocked ? "Lock objects" : "Unlock objects", () => {
+        store.updateObjects(updates);
+      });
       if (nextLocked && editingObjectId && validSelectedIds.includes(editingObjectId)) {
         setEditingObjectId(null);
       }
     }
-  }, [editingObjectId, selectionLockState, store, validSelectedIds]);
+  }, [editingObjectId, history, selectionLockState, store, validSelectedIds]);
 
   const handleStartEdit = useCallback(
     (id: string) => {
@@ -433,7 +824,11 @@ export function App() {
       const nudgeDelta = getNudgeDelta(action);
       if (nudgeDelta) {
         if (validSelectedIds.length > 0 && !editingObjectId) {
-          handleMoveObjects(validSelectedIds, nudgeDelta);
+          handleMoveObjects(
+            validSelectedIds,
+            nudgeDelta,
+            `nudge:${[...validSelectedIds].sort().join(",")}`,
+          );
         }
         return;
       }
@@ -497,6 +892,12 @@ export function App() {
         case "select_all":
           handleSelectAll();
           break;
+        case "undo":
+          handleUndo();
+          break;
+        case "redo":
+          handleRedo();
+          break;
         case "bring_forward":
           handleBringForward();
           break;
@@ -534,10 +935,12 @@ export function App() {
       handleFitToContent,
       handleMoveObjects,
       handlePasteClipboard,
+      handleRedo,
       handleSelectAll,
       handleSendBackward,
       handleSendToBack,
       handleToolModeChange,
+      handleUndo,
       handleZoomIn,
       handleZoomOut,
       handleZoomReset,
@@ -618,12 +1021,22 @@ export function App() {
           snapEnabled={snapEnabled}
           isMiniMapOpen={isMiniMapOpen}
           isShortcutsOpen={isShortcutsOpen}
+          canUndo={historyState.canUndo}
+          canRedo={historyState.canRedo}
+          undoLabel={historyState.undoLabel}
+          redoLabel={historyState.redoLabel}
+          persistenceStatus={persistence.status}
+          persistenceError={persistence.error}
           onRenameBoard={handleRenameBoard}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
           onToggleSnap={handleToggleSnap}
           onToggleMiniMap={handleToggleMiniMap}
           onToggleShortcuts={handleToggleShortcuts}
           onFitToContent={handleFitToContent}
           onSelectAll={handleSelectAll}
+          onExportBoard={handleExportBoard}
+          onImportBoardFile={handleImportBoardFile}
           onLoadSampleBoard={handleLoadSampleBoard}
           onClearBoard={handleClearBoard}
         />
@@ -708,6 +1121,22 @@ export function App() {
       />
 
       <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={handleCloseShortcuts} />
+
+      <ToastNotice
+        toast={
+          toast ??
+          (persistence.error
+            ? { id: -1, tone: "error", text: persistence.error }
+            : null)
+        }
+        onDismiss={() => {
+          if (toast) {
+            dismissToast();
+          } else {
+            persistence.dismissError();
+          }
+        }}
+      />
     </main>
   );
 }

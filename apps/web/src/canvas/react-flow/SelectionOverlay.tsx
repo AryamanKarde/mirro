@@ -1,20 +1,26 @@
 import {
+  DEFAULT_VIEWPORT,
+  buildObjectsByIdMap,
   getBoardObjectBounds,
+  getCardinalAttachmentPoints,
+  getObjectRotationRadians,
   getRectBounds,
-  isAnchoredConnector,
   normalizeDragRect,
+  resolveConnectorEndpoints,
   worldRectToScreen,
   worldToScreen,
 } from "@mirro/canvas-engine";
 import type {
+  AttachmentTarget,
   BoardObject,
+  CardinalAttachmentPoint,
   ConnectorEndpointHandle,
   Point,
-  Rect,
   ResizeHandle,
   SnapGuide,
   Viewport,
 } from "@mirro/canvas-engine";
+import { memo, useCallback, useMemo, useSyncExternalStore } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type {
   DragPreviewState,
@@ -22,6 +28,14 @@ import type {
   ResizePreviewState,
 } from "../interaction-state.js";
 import { getResizeCursor } from "../interaction-state.js";
+import type { BoardTransientStore } from "../transient-store.js";
+
+/**
+ * Cap per-object screen-space `.selection-box` DOM overlays so selecting thousands
+ * of objects (e.g. Ctrl+A on a 2,000-object board) keeps pan/zoom/drag responsive
+ * using the group bounding box instead of mounting 2,000 extra DOM nodes.
+ */
+export const MAX_INDIVIDUAL_SELECTION_BOXES = 200;
 
 const BOX_HANDLES: readonly { handle: ResizeHandle; xRatio: number; yRatio: number }[] = [
   { handle: "nw", xRatio: 0, yRatio: 0 },
@@ -34,16 +48,24 @@ const BOX_HANDLES: readonly { handle: ResizeHandle; xRatio: number; yRatio: numb
   { handle: "w", xRatio: 0, yRatio: 0.5 },
 ];
 
+export interface HoveredAttachmentFeedback {
+  readonly target: AttachmentTarget;
+  readonly allPorts: readonly CardinalAttachmentPoint[];
+}
+
 export interface SelectionOverlayProps {
   objects: readonly BoardObject[];
   selectedObjectIds: readonly string[];
   editingObjectId: string | null;
-  viewport: Viewport;
+  transientStore?: BoardTransientStore | undefined;
+  viewport?: Viewport | undefined;
   isSelectMode: boolean;
   dragPreview: DragPreviewState | null;
   resizePreview: ResizePreviewState | null;
   marqueePreview: MarqueePreviewState | null;
   snapGuides?: readonly SnapGuide[];
+  hoveredAttachment?: HoveredAttachmentFeedback | null;
+  attachPulse?: { readonly id: number; readonly point: Point } | null;
   onStartBoxResize: (objectId: string, handle: ResizeHandle, event: ReactPointerEvent) => void;
   onStartConnectorResize: (
     objectId: string,
@@ -52,84 +74,191 @@ export interface SelectionOverlayProps {
   ) => void;
 }
 
-function getPreviewWorldBounds(
-  object: BoardObject,
-  dragPreview: DragPreviewState | null,
-  resizePreview: ResizePreviewState | null,
-): Rect {
-  if (resizePreview?.kind === "box" && resizePreview.objectId === object.id) {
-    return resizePreview.currentRect;
+const NOOP_SUBSCRIBE = () => () => {};
+const DEFAULT_VP_SNAPSHOT = { viewport: DEFAULT_VIEWPORT, containerSize: { width: 0, height: 0 } };
+const GET_DEFAULT_VP = () => DEFAULT_VP_SNAPSHOT;
+
+function TargetOutline({ target, viewport }: { target: AttachmentTarget; viewport: Viewport }) {
+  const object = target.object;
+  const screenRect = worldRectToScreen(
+    { x: object.x, y: object.y, width: object.width, height: object.height },
+    viewport,
+  );
+  const pad = 2;
+  const left = screenRect.x - pad;
+  const top = screenRect.y - pad;
+  const width = Math.max(2, screenRect.width + pad * 2);
+  const height = Math.max(2, screenRect.height + pad * 2);
+
+  if (object.type === "shape" && object.shapeKind === "ellipse") {
+    return (
+      <svg
+        className="connector-snap-target-svg"
+        style={{ left, top, width, height }}
+        viewBox={`0 0 ${width} ${height}`}
+        aria-hidden="true"
+      >
+        <ellipse
+          cx={width / 2}
+          cy={height / 2}
+          rx={Math.max(1, width / 2 - 1)}
+          ry={Math.max(1, height / 2 - 1)}
+          fill="none"
+          stroke="#3b5bfd"
+          strokeWidth={2}
+          strokeDasharray={target.isInside ? undefined : "4 3"}
+        />
+      </svg>
+    );
   }
-  if (
-    resizePreview?.kind === "connector" &&
-    resizePreview.objectId === object.id &&
-    object.type === "connector"
-  ) {
-    const minX = Math.min(resizePreview.currentStart.x, resizePreview.currentEnd.x);
-    const minY = Math.min(resizePreview.currentStart.y, resizePreview.currentEnd.y);
-    const maxX = Math.max(resizePreview.currentStart.x, resizePreview.currentEnd.x);
-    const maxY = Math.max(resizePreview.currentStart.y, resizePreview.currentEnd.y);
-    return {
-      x: minX,
-      y: minY,
-      width: Math.max(1, maxX - minX),
-      height: Math.max(1, maxY - minY),
-    };
+
+  if (object.type === "shape" && object.shapeKind === "diamond") {
+    return (
+      <svg
+        className="connector-snap-target-svg"
+        style={{ left, top, width, height }}
+        viewBox={`0 0 ${width} ${height}`}
+        aria-hidden="true"
+      >
+        <polygon
+          points={`${width / 2},1 ${width - 1},${height / 2} ${width / 2},${height - 1} 1,${height / 2}`}
+          fill="none"
+          stroke="#3b5bfd"
+          strokeWidth={2}
+          strokeLinejoin="round"
+          strokeDasharray={target.isInside ? undefined : "4 3"}
+        />
+      </svg>
+    );
   }
-  const base = getBoardObjectBounds(object);
-  if (
-    dragPreview?.hasMoved &&
-    !object.locked &&
-    dragPreview.objectIds.includes(object.id)
-  ) {
-    return {
-      x: base.x + dragPreview.delta.x,
-      y: base.y + dragPreview.delta.y,
-      width: base.width,
-      height: base.height,
-    };
-  }
-  return base;
+
+  const rotationDeg = (getObjectRotationRadians(object) * 180) / Math.PI;
+  const borderRadius =
+    object.type === "shape" && object.shapeKind === "rounded_rectangle"
+      ? Math.min(12, object.width / 2, object.height / 2) * viewport.zoom + pad
+      : 3;
+
+  return (
+    <div
+      className={`connector-snap-target ${target.isInside ? "is-inside" : "is-edge"}`}
+      style={{
+        left,
+        top,
+        width,
+        height,
+        borderRadius,
+        transform: Math.abs(rotationDeg) > 0.01 ? `rotate(${rotationDeg}deg)` : undefined,
+      }}
+    />
+  );
 }
 
 /**
  * Zoom-independent screen-space overlay rendering selection borders, multi-selection
- * group bounding boxes, 8-direction resize handles, free-floating connector endpoint
- * handles, lock badges, and active marquee selection rectangles.
+ * group bounding boxes, 8-direction resize handles, draggable connector endpoint
+ * handles, attachment port/snap indicators, lock badges, and marquee rectangles.
+ *
+ * Subscribes directly to `transientStore` so panning/zooming never re-renders the
+ * parent ReactFlowBoard tree.
  */
-export function SelectionOverlay({
+function SelectionOverlayComponent({
   objects,
   selectedObjectIds,
   editingObjectId,
-  viewport,
+  transientStore,
+  viewport: viewportProp,
   isSelectMode,
   dragPreview,
   resizePreview,
   marqueePreview,
   snapGuides = [],
+  hoveredAttachment = null,
+  attachPulse = null,
   onStartBoxResize,
   onStartConnectorResize,
 }: SelectionOverlayProps) {
-  const selectedSet = new Set(selectedObjectIds);
-  const selectedObjects = objects.filter((object) => selectedSet.has(object.id));
+  const subscribeViewport = useCallback(
+    (listener: () => void) =>
+      transientStore ? transientStore.subscribeViewport(listener) : NOOP_SUBSCRIBE(),
+    [transientStore],
+  );
+  const getViewportSnapshot = useCallback(
+    () => (transientStore ? transientStore.getViewportSnapshot() : GET_DEFAULT_VP()),
+    [transientStore],
+  );
+  const subscribedSnapshot = useSyncExternalStore(
+    subscribeViewport,
+    getViewportSnapshot,
+    getViewportSnapshot,
+  );
+  const viewport = viewportProp ?? subscribedSnapshot.viewport;
+
+  const { selectedObjects, selectedWorldRects, groupWorldBounds } = useMemo(() => {
+    if (selectedObjectIds.length === 0) {
+      return {
+        selectedObjects: [] as readonly BoardObject[],
+        selectedWorldRects: [] as readonly { object: BoardObject; worldRect: ReturnType<typeof getBoardObjectBounds> }[],
+        groupWorldBounds: null,
+      };
+    }
+    const selectedSet = new Set(selectedObjectIds);
+    const matched: BoardObject[] = [];
+    const rects: { object: BoardObject; worldRect: ReturnType<typeof getBoardObjectBounds> }[] = [];
+    for (const object of objects) {
+      if (selectedSet.has(object.id)) {
+        matched.push(object);
+        rects.push({ object, worldRect: getBoardObjectBounds(object) });
+      }
+    }
+    const groupBounds =
+      rects.length > 1 ? getRectBounds(rects.map((item) => item.worldRect)) : null;
+    return {
+      selectedObjects: matched,
+      selectedWorldRects: rects,
+      groupWorldBounds: groupBounds,
+    };
+  }, [objects, selectedObjectIds]);
+
   const isSingle = selectedObjects.length === 1;
   const singleObject = isSingle ? (selectedObjects[0] ?? null) : null;
   const isDragging = Boolean(dragPreview?.hasMoved);
+  const singleConnector = singleObject?.type === "connector" ? singleObject : null;
 
-  const selectedWorldRects = selectedObjects.map((object) => ({
-    object,
-    worldRect: getPreviewWorldBounds(object, dragPreview, resizePreview),
-  }));
+  const resolvedSingleConnector = useMemo(() => {
+    if (!singleConnector) {
+      return null;
+    }
+    const objectsById = buildObjectsByIdMap(objects);
+    return resolveConnectorEndpoints(singleConnector, objectsById);
+  }, [objects, singleConnector]);
 
-  const groupWorldBounds =
-    selectedWorldRects.length > 1
-      ? getRectBounds(selectedWorldRects.map((item) => item.worldRect))
+  const marqueeScreenRect =
+    marqueePreview?.hasMoved
+      ? worldRectToScreen(
+          normalizeDragRect(marqueePreview.startWorld, marqueePreview.currentWorld),
+          viewport,
+        )
       : null;
 
-  const singleConnector = singleObject?.type === "connector" ? singleObject : null;
-  const singleIsAnchoredConnector: boolean = singleConnector
-    ? isAnchoredConnector(singleConnector, objects)
-    : false;
+  const activeSnapFeedback: HoveredAttachmentFeedback | null = useMemo(() => {
+    if (resizePreview?.kind === "connector" && resizePreview.snapTarget) {
+      return {
+        target: resizePreview.snapTarget,
+        allPorts: getCardinalAttachmentPoints(resizePreview.snapTarget.object),
+      };
+    }
+    return hoveredAttachment;
+  }, [hoveredAttachment, resizePreview]);
+
+  if (
+    selectedObjects.length === 0 &&
+    !marqueeScreenRect &&
+    snapGuides.length === 0 &&
+    !activeSnapFeedback &&
+    !attachPulse
+  ) {
+    return null;
+  }
 
   const showBoxHandles =
     isSelectMode &&
@@ -140,57 +269,24 @@ export function SelectionOverlay({
     !isDragging;
 
   const showConnectorHandles =
-    isSelectMode &&
-    singleConnector !== null &&
-    !singleIsAnchoredConnector &&
-    !singleConnector.locked &&
-    !isDragging;
+    isSelectMode && singleConnector !== null && !singleConnector.locked && !isDragging;
 
   const singleScreenRect =
     selectedWorldRects.length === 1 && selectedWorldRects[0]
       ? worldRectToScreen(selectedWorldRects[0].worldRect, viewport)
       : null;
 
-  const connectorEndpointsScreen: { start: Point; end: Point } | null = (() => {
-    if (!singleObject || singleObject.type !== "connector") {
-      return null;
-    }
-    let start = singleObject.start;
-    let end = singleObject.end;
-    if (resizePreview?.kind === "connector" && resizePreview.objectId === singleObject.id) {
-      start = resizePreview.currentStart;
-      end = resizePreview.currentEnd;
-    } else if (
-      dragPreview?.hasMoved &&
-      !singleObject.locked &&
-      dragPreview.objectIds.includes(singleObject.id)
-    ) {
-      start = {
-        x: start.x + dragPreview.delta.x,
-        y: start.y + dragPreview.delta.y,
-      };
-      end = {
-        x: end.x + dragPreview.delta.x,
-        y: end.y + dragPreview.delta.y,
-      };
-    }
-    return {
-      start: worldToScreen(start, viewport),
-      end: worldToScreen(end, viewport),
-    };
-  })();
-
-  const marqueeScreenRect =
-    marqueePreview?.hasMoved
-      ? worldRectToScreen(
-          normalizeDragRect(marqueePreview.startWorld, marqueePreview.currentWorld),
-          viewport,
-        )
+  const connectorEndpointsScreen =
+    singleConnector && resolvedSingleConnector
+      ? {
+          start: worldToScreen(resolvedSingleConnector.start, viewport),
+          end: worldToScreen(resolvedSingleConnector.end, viewport),
+          sourceAttached: resolvedSingleConnector.sourceResolved,
+          targetAttached: resolvedSingleConnector.targetResolved,
+        }
       : null;
 
-  if (selectedObjects.length === 0 && !marqueeScreenRect && snapGuides.length === 0) {
-    return null;
-  }
+  const showIndividualBoxes = selectedWorldRects.length <= MAX_INDIVIDUAL_SELECTION_BOXES;
 
   return (
     <div className="selection-overlay" aria-hidden="true">
@@ -228,30 +324,70 @@ export function SelectionOverlay({
         );
       })}
 
-      {/* Individual selected object outlines */}
-      {selectedWorldRects.map(({ object, worldRect }) => {
-        if (object.type === "connector" && isSingle) {
-          return null;
-        }
-        const screenRect = worldRectToScreen(worldRect, viewport);
-        const pad = isSingle ? 0 : 2;
+      {/* Attachment target highlight, cardinal port dots, and snapped boundary point */}
+      {activeSnapFeedback && (() => {
+        const snapScreen = worldToScreen(activeSnapFeedback.target.point, viewport);
+        return (
+          <>
+            <TargetOutline target={activeSnapFeedback.target} viewport={viewport} />
+            {activeSnapFeedback.allPorts.map((port) => {
+              const portScreen = worldToScreen(port.point, viewport);
+              const isActivePort =
+                activeSnapFeedback.target.isCardinalSnap &&
+                port.side === activeSnapFeedback.target.side;
+              return (
+                <div
+                  key={`${activeSnapFeedback.target.objectId}-${port.side}`}
+                  className={`connector-port-dot ${isActivePort ? "is-active" : ""}`}
+                  style={{ left: portScreen.x, top: portScreen.y }}
+                />
+              );
+            })}
+            <div
+              className={`connector-snap-indicator ${activeSnapFeedback.target.isCardinalSnap ? "is-cardinal" : ""}`}
+              style={{ left: snapScreen.x, top: snapScreen.y }}
+            />
+          </>
+        );
+      })()}
+
+      {/* Brief visual confirmation pulse upon attaching a connector endpoint */}
+      {attachPulse && (() => {
+        const pulseScreen = worldToScreen(attachPulse.point, viewport);
         return (
           <div
-            key={object.id}
-            className={`selection-box ${object.locked ? "is-locked" : ""} ${!isSingle ? "is-member" : ""}`}
-            style={{
-              left: screenRect.x - pad,
-              top: screenRect.y - pad,
-              width: Math.max(1, screenRect.width + pad * 2),
-              height: Math.max(1, screenRect.height + pad * 2),
-            }}
-          >
-            {isSingle && object.locked && (
-              <span className="selection-lock-badge">Locked</span>
-            )}
-          </div>
+            key={attachPulse.id}
+            className="connector-attach-pulse"
+            style={{ left: pulseScreen.x, top: pulseScreen.y }}
+          />
         );
-      })}
+      })()}
+
+      {/* Individual selected object outlines (capped for huge multi-selections) */}
+      {showIndividualBoxes &&
+        selectedWorldRects.map(({ object, worldRect }) => {
+          if (object.type === "connector" && isSingle) {
+            return null;
+          }
+          const screenRect = worldRectToScreen(worldRect, viewport);
+          const pad = isSingle ? 0 : 2;
+          return (
+            <div
+              key={object.id}
+              className={`selection-box ${object.locked ? "is-locked" : ""} ${!isSingle ? "is-member" : ""}`}
+              style={{
+                left: screenRect.x - pad,
+                top: screenRect.y - pad,
+                width: Math.max(1, screenRect.width + pad * 2),
+                height: Math.max(1, screenRect.height + pad * 2),
+              }}
+            >
+              {isSingle && object.locked && (
+                <span className="selection-lock-badge">Locked</span>
+              )}
+            </div>
+          );
+        })}
 
       {/* Multi-selection group bounding box */}
       {groupWorldBounds && (() => {
@@ -302,15 +438,19 @@ export function SelectionOverlay({
         </div>
       )}
 
-      {/* Endpoint handles for single unlocked free-floating connector */}
+      {/* Draggable endpoint handles for any single unlocked connector */}
       {showConnectorHandles && singleConnector && connectorEndpointsScreen && (
         <>
           {(["start", "end"] as const).map((endpoint) => {
             const point = connectorEndpointsScreen[endpoint];
+            const isAttached =
+              endpoint === "start"
+                ? connectorEndpointsScreen.sourceAttached
+                : connectorEndpointsScreen.targetAttached;
             return (
               <div
                 key={endpoint}
-                className="connector-handle"
+                className={`connector-handle ${isAttached ? "is-attached" : "is-detached"}`}
                 style={{ left: point.x, top: point.y }}
                 onPointerDown={(event) => {
                   event.stopPropagation();
@@ -366,3 +506,5 @@ export function SelectionOverlay({
     </div>
   );
 }
+
+export const SelectionOverlay = memo(SelectionOverlayComponent);

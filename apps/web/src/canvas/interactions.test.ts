@@ -54,6 +54,12 @@ describe("canvas interactions", () => {
     expect(resolveShortcutAction(makeKey("D", { metaKey: true }))).toBe("duplicate_selected");
     expect(resolveShortcutAction(makeKey("a", { ctrlKey: true }))).toBe("select_all");
     expect(resolveShortcutAction(makeKey("a", { metaKey: true }))).toBe("select_all");
+    expect(resolveShortcutAction(makeKey("z", { ctrlKey: true }))).toBe("undo");
+    expect(resolveShortcutAction(makeKey("Z", { metaKey: true }))).toBe("undo");
+    expect(resolveShortcutAction(makeKey("z", { ctrlKey: true, shiftKey: true }))).toBe("redo");
+    expect(resolveShortcutAction(makeKey("Z", { metaKey: true, shiftKey: true }))).toBe("redo");
+    expect(resolveShortcutAction(makeKey("y", { ctrlKey: true }))).toBe("redo");
+    expect(resolveShortcutAction(makeKey("y", { metaKey: true }))).toBe("redo");
 
     // Arrow nudges
     expect(resolveShortcutAction(makeKey("ArrowUp"))).toBe("nudge_up");
@@ -100,6 +106,9 @@ describe("canvas interactions", () => {
     expect(resolveShortcutAction(makeKey("Delete", { isEditing: true }))).toBeNull();
     expect(resolveShortcutAction(makeKey("ArrowRight", { isEditing: true }))).toBeNull();
     expect(resolveShortcutAction(makeKey("d", { ctrlKey: true, isEditing: true }))).toBeNull();
+    expect(resolveShortcutAction(makeKey("z", { ctrlKey: true, isEditing: true }))).toBeNull();
+    expect(resolveShortcutAction(makeKey("y", { ctrlKey: true, isEditing: true }))).toBeNull();
+    expect(resolveShortcutAction(makeKey("z", { ctrlKey: true, targetIsEditable: true }))).toBeNull();
     expect(resolveShortcutAction(makeKey("Escape", { isEditing: true }))).toBe("cancel_tool");
   });
 

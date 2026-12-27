@@ -27,6 +27,21 @@ export type ConnectorArrowStyle = z.infer<typeof ConnectorArrowStyleSchema>;
 export const ConnectorLineStyleSchema = z.enum(["solid", "dashed"]);
 export type ConnectorLineStyle = z.infer<typeof ConnectorLineStyleSchema>;
 
+export const ConnectorAnchorSideSchema = z.enum(["top", "right", "bottom", "left"]);
+export type ConnectorAnchorSide = z.infer<typeof ConnectorAnchorSideSchema>;
+
+export const ConnectorAnchorSchema = z.object({
+  mode: z.enum(["auto", "fixed"]),
+  /** Normalized coordinates (0..1) in the target object's unrotated local frame. */
+  rx: z.number().finite().min(0).max(1),
+  ry: z.number().finite().min(0).max(1),
+  side: ConnectorAnchorSideSchema.optional(),
+});
+export type ConnectorAnchor = z.infer<typeof ConnectorAnchorSchema>;
+
+export const ConnectorRouteTypeSchema = z.enum(["straight", "orthogonal", "curved"]);
+export type ConnectorRouteType = z.infer<typeof ConnectorRouteTypeSchema>;
+
 export const BaseBoardObjectSchema = z.object({
   id: z.string().min(1),
   type: BoardObjectTypeSchema,
@@ -98,6 +113,9 @@ export const ConnectorObjectSchema = BaseBoardObjectSchema.extend({
   endArrow: ConnectorArrowStyleSchema,
   sourceId: z.string().min(1).optional(),
   targetId: z.string().min(1).optional(),
+  startAnchor: ConnectorAnchorSchema.optional(),
+  endAnchor: ConnectorAnchorSchema.optional(),
+  routeType: ConnectorRouteTypeSchema.optional(),
 });
 export type ConnectorObject = z.infer<typeof ConnectorObjectSchema>;
 
