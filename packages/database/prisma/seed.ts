@@ -14,6 +14,9 @@ dotenv.config();
  * Idempotent system RBAC seed script.
  * Synchronizes predefined system roles, atomic permissions, and their exact mappings
  * from `@mirro/permissions` (single source of truth).
+ *
+ * Uses batched `createMany` + diff-based updates to minimize round-trips on remote
+ * databases like Neon (6 queries total on a fresh or already-synced DB vs. 136+).
  */
 async function seed(): Promise<void> {
   const connectionString = process.env.DATABASE_URL;
@@ -24,97 +27,134 @@ async function seed(): Promise<void> {
   const prisma = createPrismaClient(connectionString);
 
   try {
-    const result = await prisma.$transaction(async (tx) => {
-      const permissionIdByCode = new Map<string, string>();
-      for (const definition of PERMISSION_DEFINITIONS) {
-        const record = await tx.permission.upsert({
-          where: { code: definition.code },
-          create: {
+    const result = await prisma.$transaction(
+      async (tx) => {
+        // 1. Sync permissions
+        await tx.permission.createMany({
+          data: PERMISSION_DEFINITIONS.map((definition) => ({
             code: definition.code,
             scope: definition.scope,
             description: definition.description,
-          },
-          update: {
-            scope: definition.scope,
-            description: definition.description,
-          },
+          })),
+          skipDuplicates: true,
         });
-        permissionIdByCode.set(record.code, record.id);
-      }
 
-      const roleIdByKey = new Map<string, string>();
-      for (const definition of ROLE_DEFINITIONS) {
-        const record = await tx.role.upsert({
-          where: {
-            scope_code: {
-              scope: definition.scope,
-              code: definition.code,
-            },
-          },
-          create: {
-            scope: definition.scope,
-            code: definition.code,
-            name: definition.name,
-            description: definition.description,
-            isSystem: true,
-          },
-          update: {
-            name: definition.name,
-            description: definition.description,
-            isSystem: true,
-          },
+        const existingPermissions = await tx.permission.findMany({
+          where: { code: { in: PERMISSION_DEFINITIONS.map((d) => d.code) } },
+          select: { id: true, code: true, scope: true, description: true },
         });
-        roleIdByKey.set(`${record.scope}:${record.code}`, record.id);
-      }
-
-      // Compute desired (roleId, permissionId) pairs per system role so re-seeding
-      // stays idempotent and removes stale mappings if the catalog ever changes.
-      const desiredPermissionIdsByRoleId = new Map<string, Set<string>>();
-      for (const roleId of roleIdByKey.values()) {
-        desiredPermissionIdsByRoleId.set(roleId, new Set());
-      }
-
-      let mappingCount = 0;
-      for (const mapping of ROLE_PERMISSION_DEFINITIONS) {
-        const roleId = roleIdByKey.get(`${mapping.scope}:${mapping.roleCode}`);
-        const permissionId = permissionIdByCode.get(mapping.permissionCode);
-        if (!roleId || !permissionId) {
-          throw new Error(
-            `Missing seeded entity for mapping ${mapping.scope}:${mapping.roleCode} -> ${mapping.permissionCode}`,
-          );
+        const permissionIdByCode = new Map<string, string>();
+        const existingPermissionByCode = new Map(existingPermissions.map((p) => [p.code, p]));
+        for (const definition of PERMISSION_DEFINITIONS) {
+          const existing = existingPermissionByCode.get(definition.code);
+          if (!existing) {
+            throw new Error(`Permission failed to seed: ${definition.code}`);
+          }
+          if (
+            existing.scope !== definition.scope ||
+            existing.description !== definition.description
+          ) {
+            await tx.permission.update({
+              where: { id: existing.id },
+              data: {
+                scope: definition.scope,
+                description: definition.description,
+              },
+            });
+          }
+          permissionIdByCode.set(existing.code, existing.id);
         }
 
-        desiredPermissionIdsByRoleId.get(roleId)?.add(permissionId);
-        await tx.rolePermission.upsert({
-          where: {
-            roleId_permissionId: {
-              roleId,
-              permissionId,
-            },
-          },
-          create: { roleId, permissionId },
-          update: {},
+        // 2. Sync system roles
+        await tx.role.createMany({
+          data: ROLE_DEFINITIONS.map((definition) => ({
+            scope: definition.scope,
+            code: definition.code,
+            name: definition.name,
+            description: definition.description,
+            isSystem: true,
+          })),
+          skipDuplicates: true,
         });
-        mappingCount += 1;
-      }
 
-      for (const [roleId, desiredPermissionIds] of desiredPermissionIdsByRoleId.entries()) {
-        await tx.rolePermission.deleteMany({
+        const existingRoles = await tx.role.findMany({
           where: {
-            roleId,
-            permissionId: {
-              notIn: Array.from(desiredPermissionIds),
-            },
+            OR: ROLE_DEFINITIONS.map((d) => ({ scope: d.scope, code: d.code })),
           },
+          select: { id: true, scope: true, code: true, name: true, description: true, isSystem: true },
         });
-      }
+        const roleIdByKey = new Map<string, string>();
+        const existingRoleByKey = new Map(existingRoles.map((r) => [`${r.scope}:${r.code}`, r]));
+        for (const definition of ROLE_DEFINITIONS) {
+          const key = `${definition.scope}:${definition.code}`;
+          const existing = existingRoleByKey.get(key);
+          if (!existing) {
+            throw new Error(`Role failed to seed: ${key}`);
+          }
+          if (
+            existing.name !== definition.name ||
+            existing.description !== definition.description ||
+            !existing.isSystem
+          ) {
+            await tx.role.update({
+              where: { id: existing.id },
+              data: {
+                name: definition.name,
+                description: definition.description,
+                isSystem: true,
+              },
+            });
+          }
+          roleIdByKey.set(key, existing.id);
+        }
 
-      return {
-        permissions: permissionIdByCode.size,
-        roles: roleIdByKey.size,
-        rolePermissions: mappingCount,
-      };
-    });
+        // 3. Sync role-permission mappings in one batch and remove only stale rows.
+        const desiredMappings: Array<{ roleId: string; permissionId: string }> = [];
+        const desiredKeySet = new Set<string>();
+        for (const mapping of ROLE_PERMISSION_DEFINITIONS) {
+          const roleId = roleIdByKey.get(`${mapping.scope}:${mapping.roleCode}`);
+          const permissionId = permissionIdByCode.get(mapping.permissionCode);
+          if (!roleId || !permissionId) {
+            throw new Error(
+              `Missing seeded entity for mapping ${mapping.scope}:${mapping.roleCode} -> ${mapping.permissionCode}`,
+            );
+          }
+          desiredMappings.push({ roleId, permissionId });
+          desiredKeySet.add(`${roleId}:${permissionId}`);
+        }
+
+        await tx.rolePermission.createMany({
+          data: desiredMappings,
+          skipDuplicates: true,
+        });
+
+        const seededRoleIds = Array.from(roleIdByKey.values());
+        const existingMappings = await tx.rolePermission.findMany({
+          where: { roleId: { in: seededRoleIds } },
+          select: { roleId: true, permissionId: true },
+        });
+        const staleMappings = existingMappings.filter(
+          (row) => !desiredKeySet.has(`${row.roleId}:${row.permissionId}`),
+        );
+        if (staleMappings.length > 0) {
+          await tx.rolePermission.deleteMany({
+            where: {
+              OR: staleMappings.map((row) => ({
+                roleId: row.roleId,
+                permissionId: row.permissionId,
+              })),
+            },
+          });
+        }
+
+        return {
+          permissions: permissionIdByCode.size,
+          roles: roleIdByKey.size,
+          rolePermissions: desiredMappings.length,
+        };
+      },
+      { maxWait: 10_000, timeout: 60_000 },
+    );
 
     console.log(
       `[db:seed] Synced ${result.permissions} permissions, ${result.roles} system roles, and ${result.rolePermissions} role-permission mappings.`,
