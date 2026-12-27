@@ -1,5 +1,5 @@
 import { applyAiResultToDoc } from "@mirro/ai";
-import { hydrateBoardDoc } from "@mirro/crdt";
+import { hydrateBoardDoc, listBoardObjectsFromDoc } from "@mirro/crdt";
 import type { Prisma, PrismaClient } from "@mirro/database";
 import {
   AI_JOB_METADATA,
@@ -10,6 +10,7 @@ import {
   type ApplyAiJobRequest,
   type ApplyAiJobResponse,
   type CreateAiJobRequest,
+  type CritiqueIssue,
   type PaginationMeta,
   type RejectAiJobRequest,
 } from "@mirro/shared";
@@ -73,6 +74,16 @@ function toDbBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
   const copy = new Uint8Array(new ArrayBuffer(data.byteLength));
   copy.set(data);
   return copy;
+}
+
+function formatCritiqueIssueComment(issue: CritiqueIssue): string {
+  const lines = [
+    `[AI Critique · ${issue.severity.toUpperCase()}] ${issue.category}: ${issue.title}`,
+    issue.description,
+    "",
+    `Recommendation: ${issue.recommendation}`,
+  ];
+  return lines.join("\n").slice(0, 5000);
 }
 
 function toAiJobSummary(row: AiJobRow, currentBoardVersion: number | null): AiJobSummary {
@@ -511,13 +522,6 @@ export class AiJobService {
       );
     }
 
-    if (!decision.effectivePermissions.has("object.create")) {
-      throw new ForbiddenError(
-        "Missing required board permission: object.create",
-        "MISSING_PERMISSION",
-      );
-    }
-
     const applyIdempotencyKey =
       headerIdempotencyKey?.trim() || input.idempotencyKey?.trim() || undefined;
 
@@ -534,6 +538,24 @@ export class AiJobService {
           where: { id: jobId },
           select: AI_JOB_SELECT,
         });
+
+        const isCritique = jobRow.type === "DESIGN_CRITIQUE";
+        const effectiveApplyMode = isCritique ? (input.applyMode ?? "both") : "board";
+        const shouldAddToBoard = effectiveApplyMode !== "comments";
+        const shouldCreateComments = isCritique && effectiveApplyMode !== "board";
+
+        if (shouldAddToBoard && !decision.effectivePermissions.has("object.create")) {
+          throw new ForbiddenError(
+            "Missing required board permission: object.create",
+            "MISSING_PERMISSION",
+          );
+        }
+        if (shouldCreateComments && !decision.effectivePermissions.has("comment.create")) {
+          throw new ForbiddenError(
+            "Missing required board permission: comment.create",
+            "MISSING_PERMISSION",
+          );
+        }
 
         if (jobRow.type === "CLUSTER_NOTES" && !decision.effectivePermissions.has("object.update")) {
           throw new ForbiddenError(
@@ -553,6 +575,7 @@ export class AiJobService {
             documentVersion: docVersion,
             createdObjectIds: jobRow.appliedObjectIds,
             updatedObjectIds: [] as string[],
+            createdCommentIds: [] as string[],
             replayed: true,
           };
         }
@@ -597,19 +620,33 @@ export class AiJobService {
         }
 
         const doc = hydrateBoardDoc(currentState.snapshot, currentState.updates);
-        let applied;
+        let applied: {
+          update: Uint8Array;
+          createdObjectIds: string[];
+          updatedObjectIds: string[];
+        } = {
+          update: new Uint8Array(0),
+          createdObjectIds: [],
+          updatedObjectIds: [],
+        };
+        let existingObjectIds = new Set<string>();
         try {
-          applied = applyAiResultToDoc(doc, parsedResult.data, {
-            appliedById: userId,
-            jobId,
-            ...(input.selectedItemIds ? { selectedItemIds: input.selectedItemIds } : {}),
-          });
+          if (shouldCreateComments) {
+            existingObjectIds = new Set(listBoardObjectsFromDoc(doc).map((obj) => obj.id));
+          }
+          if (shouldAddToBoard) {
+            applied = applyAiResultToDoc(doc, parsedResult.data, {
+              appliedById: userId,
+              jobId,
+              ...(input.selectedItemIds ? { selectedItemIds: input.selectedItemIds } : {}),
+            });
+          }
         } finally {
           doc.destroy();
         }
 
         let nextVersion = currentState.version;
-        if (applied.update.byteLength > 0) {
+        if (shouldAddToBoard && applied.update.byteLength > 0) {
           const appended = await this.persistence.appendUpdate(
             boardId,
             {
@@ -626,6 +663,74 @@ export class AiJobService {
             where: { id: boardId },
             data: { updatedAt: new Date() },
           });
+        }
+
+        const createdCommentIds: string[] = [];
+        if (shouldCreateComments && parsedResult.data.type === "DESIGN_CRITIQUE") {
+          const filterSet =
+            input.selectedItemIds && input.selectedItemIds.length > 0
+              ? new Set(input.selectedItemIds)
+              : null;
+          const issues = filterSet
+            ? parsedResult.data.issues.filter((issue) => filterSet.has(issue.id))
+            : parsedResult.data.issues;
+
+          const commentsToCreate =
+            issues.length > 0
+              ? issues.map((issue, idx) => {
+                  const anchorObjectId =
+                    issue.affectedObjectIds.find((id) => existingObjectIds.has(id)) ?? null;
+                  return {
+                    content: formatCritiqueIssueComment(issue),
+                    objectId: anchorObjectId,
+                    positionX: anchorObjectId ? null : 80,
+                    positionY: anchorObjectId ? null : 80 + idx * 56,
+                  };
+                })
+              : [
+                  {
+                    content: `[AI Critique · Score ${parsedResult.data.overallScore}/10]\n${parsedResult.data.summary}`.slice(
+                      0,
+                      5000,
+                    ),
+                    objectId: null,
+                    positionX: 80,
+                    positionY: 80,
+                  },
+                ];
+
+          for (const draft of commentsToCreate) {
+            const comment = await tx.comment.create({
+              data: {
+                boardId,
+                parentId: null,
+                authorId: userId,
+                content: draft.content,
+                objectId: draft.objectId,
+                positionX: draft.positionX,
+                positionY: draft.positionY,
+              },
+              select: { id: true },
+            });
+            createdCommentIds.push(comment.id);
+            await this.activityService.record(
+              {
+                workspaceId: context.board.workspaceId,
+                boardId,
+                actorId: userId,
+                type: "COMMENT_CREATED",
+                entityType: "comment",
+                entityId: comment.id,
+                metadata: {
+                  parentId: null,
+                  objectId: draft.objectId,
+                  source: "ai_critique",
+                  aiJobId: jobId,
+                },
+              },
+              tx,
+            );
+          }
         }
 
         const updatedJob = await tx.aiJob.update({
@@ -651,9 +756,11 @@ export class AiJobService {
             entityId: jobId,
             metadata: {
               jobType: updatedJob.type,
+              applyMode: effectiveApplyMode,
               appliedVersion: nextVersion,
               createdCount: applied.createdObjectIds.length,
               updatedCount: applied.updatedObjectIds.length,
+              createdCommentCount: createdCommentIds.length,
             },
           },
           tx,
@@ -661,10 +768,11 @@ export class AiJobService {
 
         return {
           job: updatedJob,
-          update: applied.update,
+          update: shouldAddToBoard ? applied.update : null,
           documentVersion: nextVersion,
           createdObjectIds: applied.createdObjectIds,
           updatedObjectIds: applied.updatedObjectIds,
+          createdCommentIds,
           replayed: false,
         };
       });
@@ -683,6 +791,7 @@ export class AiJobService {
         documentVersion: committed.documentVersion,
         createdObjectIds: committed.createdObjectIds,
         updatedObjectIds: committed.updatedObjectIds,
+        createdCommentIds: committed.createdCommentIds,
         replayed: committed.replayed,
       };
     } catch (error) {

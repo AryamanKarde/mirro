@@ -459,11 +459,18 @@ function BoardSessionView({
     setToast(null);
   }, []);
 
+  const refreshCommentsRef = useRef<() => Promise<void>>(async () => {});
+
   const aiJobs = useAiJobs({
     boardId: activeServerBoardId,
     apiClient: DEFAULT_API_CLIENT,
     isOpen: isAiPanelOpen,
     onNotify: showToast,
+    onJobApplied: (response) => {
+      if ((response.createdCommentIds?.length ?? 0) > 0) {
+        void refreshCommentsRef.current();
+      }
+    },
   });
 
   const handleToggleAiPanel = useCallback(() => {
@@ -534,6 +541,9 @@ function BoardSessionView({
     boardId: activeServerBoardId,
     enabled: Boolean(activeServerBoardId && serverBoardHydrated && !isGuestShare),
   });
+  useEffect(() => {
+    refreshCommentsRef.current = () => boardComments.refresh();
+  }, [boardComments]);
 
   // Load and refresh effective capabilities (AI, export, restore) whenever the board
   // or live collaboration permissions change (UI convenience only; server enforces).

@@ -6,9 +6,11 @@ import {
   type AiJobResult,
   type AiJobSummary,
   type AiJobType,
+  type CritiqueApplyMode,
 } from "@mirro/shared";
 import { useMemo, useState } from "react";
 import type { AiJobsController } from "../ai/useAiJobs.js";
+import { describeProposedObjects } from "./ai-proposed-objects.js";
 import { AiResultPreview } from "./AiResultPreview.js";
 import { CloseIcon, SparklesIcon } from "./Icons.js";
 
@@ -97,6 +99,8 @@ export function AiPanel({
     ),
   );
   const [selectedItemsByJob, setSelectedItemsByJob] = useState<Record<string, string[]>>({});
+  const [expandedOpsJobId, setExpandedOpsJobId] = useState<string | null>(null);
+  const [critiqueApplyMode, setCritiqueApplyMode] = useState<CritiqueApplyMode>("both");
 
   if ((preferredJobType ?? null) !== lastPreferredType) {
     setLastPreferredType(preferredJobType ?? null);
@@ -128,12 +132,36 @@ export function AiPanel({
     inspectedJob.decision === "PENDING_REVIEW" &&
     supportsSelectiveItems(inspectedJob.result);
 
+  const isCritiqueJob = inspectedJob?.result?.type === "DESIGN_CRITIQUE";
+  const opsExpanded = Boolean(inspectedJob && expandedOpsJobId === inspectedJob.id);
+
+  const proposedBreakdown = useMemo(() => {
+    if (!inspectedJob?.result) return null;
+    return describeProposedObjects(inspectedJob.result, {
+      selectedItemIds: selectableActive ? selectedItemIds : undefined,
+      ...(isCritiqueJob ? { applyMode: critiqueApplyMode } : {}),
+    });
+  }, [critiqueApplyMode, inspectedJob, isCritiqueJob, selectableActive, selectedItemIds]);
+
   const applyDisabled = useMemo(() => {
     if (!inspectedJob || !canApply || controller.isApplying) return true;
     if (inspectedJob.isStale) return true;
-    if (selectableActive && selectedItemIds.length === 0) return true;
+    if (selectableActive && selectedItemIds.length === 0) {
+      if (isCritiqueJob && critiqueApplyMode !== "board") {
+        return false;
+      }
+      return true;
+    }
     return false;
-  }, [canApply, controller.isApplying, inspectedJob, selectableActive, selectedItemIds.length]);
+  }, [
+    canApply,
+    controller.isApplying,
+    critiqueApplyMode,
+    inspectedJob,
+    isCritiqueJob,
+    selectableActive,
+    selectedItemIds.length,
+  ]);
 
   if (!isOpen) {
     return null;
@@ -388,18 +416,96 @@ export function AiPanel({
                         showCheckboxes={Boolean(selectableActive && canApply)}
                       />
 
-                      {inspectedJob.proposedOperations &&
-                        inspectedJob.decision === "PENDING_REVIEW" && (
-                          <div className="ai-ops-summary">
-                            {inspectedJob.proposedOperations.createsCount > 0 && (
-                              <span>
-                                +{inspectedJob.proposedOperations.createsCount} object(s)
+                      {inspectedJob.decision === "PENDING_REVIEW" &&
+                        isCritiqueJob &&
+                        canApply && (
+                          <div
+                            className="ai-apply-mode-row"
+                            role="group"
+                            aria-label="Critique apply mode"
+                          >
+                            {(
+                              [
+                                { value: "both", label: "Comments + cards" },
+                                { value: "comments", label: "Comments only" },
+                                { value: "board", label: "Cards only" },
+                              ] as const
+                            ).map((option) => (
+                              <button
+                                key={option.value}
+                                type="button"
+                                className={`ai-apply-mode-btn ${
+                                  critiqueApplyMode === option.value ? "is-active" : ""
+                                }`}
+                                onClick={() => setCritiqueApplyMode(option.value)}
+                              >
+                                {option.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                      {proposedBreakdown &&
+                        inspectedJob.decision === "PENDING_REVIEW" &&
+                        (proposedBreakdown.createsCount > 0 ||
+                          proposedBreakdown.movesCount > 0 ||
+                          proposedBreakdown.commentsCount > 0) && (
+                          <div className="ai-ops-wrap">
+                            <button
+                              type="button"
+                              className="ai-ops-toggle"
+                              aria-expanded={opsExpanded}
+                              onClick={() =>
+                                setExpandedOpsJobId(opsExpanded ? null : inspectedJob.id)
+                              }
+                            >
+                              <span className="ai-ops-summary">
+                                <span aria-hidden="true">{opsExpanded ? "▾" : "▸"}</span>
+                                {proposedBreakdown.createsCount > 0 && (
+                                  <span>+{proposedBreakdown.createsCount} object(s)</span>
+                                )}
+                                {proposedBreakdown.movesCount > 0 && (
+                                  <span>↻ {proposedBreakdown.movesCount} moved</span>
+                                )}
+                                {proposedBreakdown.commentsCount > 0 && (
+                                  <span>{proposedBreakdown.commentsCount} comment(s)</span>
+                                )}
                               </span>
-                            )}
-                            {inspectedJob.proposedOperations.movesCount > 0 && (
-                              <span>
-                                ↻ {inspectedJob.proposedOperations.movesCount} moved
+                              <span className="ai-ops-toggle-label">
+                                {opsExpanded ? "Hide" : "Show all"}
                               </span>
+                            </button>
+
+                            {opsExpanded && (
+                              <div className="ai-ops-details">
+                                {proposedBreakdown.groups.map((group) => (
+                                  <div key={group.key} className="ai-ops-group">
+                                    <div className="ai-ops-group-heading">
+                                      <span>{group.heading}</span>
+                                      <span>{group.count}</span>
+                                    </div>
+                                    <ul className="ai-ops-list">
+                                      {group.items.map((item) => (
+                                        <li key={item.id} className="ai-ops-item">
+                                          <span className="ai-ops-item-label">
+                                            {item.swatch && (
+                                              <span
+                                                className="ai-ops-swatch"
+                                                style={{ backgroundColor: item.swatch }}
+                                                aria-hidden="true"
+                                              />
+                                            )}
+                                            <span>{item.label}</span>
+                                          </span>
+                                          {item.meta && (
+                                            <span className="ai-ops-item-meta">{item.meta}</span>
+                                          )}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                ))}
+                              </div>
                             )}
                           </div>
                         )}
@@ -422,14 +528,21 @@ export function AiPanel({
                               void controller.applyJob(
                                 inspectedJob.id,
                                 selectableActive ? selectedItemIds : undefined,
+                                isCritiqueJob ? critiqueApplyMode : undefined,
                               )
                             }
                           >
                             {controller.isApplying
                               ? "Applying…"
-                              : inspectedJob.requiresApproval
-                                ? "Accept & apply"
-                                : "Add to board"}
+                              : isCritiqueJob
+                                ? critiqueApplyMode === "comments"
+                                  ? "Post comments"
+                                  : critiqueApplyMode === "both"
+                                    ? "Post comments & add"
+                                    : "Add to board"
+                                : inspectedJob.requiresApproval
+                                  ? "Accept & apply"
+                                  : "Add to board"}
                           </button>
                         </div>
                       )}

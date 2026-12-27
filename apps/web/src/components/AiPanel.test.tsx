@@ -2,6 +2,7 @@ import type { AiJobSummary } from "@mirro/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AiJobsController } from "../ai/useAiJobs.js";
+import { describeProposedObjects } from "./ai-proposed-objects.js";
 import { AiPanel } from "./AiPanel.js";
 
 function makeController(overrides?: Partial<AiJobsController>): AiJobsController {
@@ -173,5 +174,101 @@ describe("AiPanel", () => {
 
     expect(html).toContain("AI_OUTPUT_TRUNCATED");
     expect(html).toContain("output token limit");
+  });
+
+  it("renders expandable +N object(s) toggle for diagrams and applies mode selector for critiques", () => {
+    const diagramJob: AiJobSummary = {
+      ...completedClusterJob,
+      id: "job-diag",
+      type: "GENERATE_DIAGRAM",
+      result: {
+        type: "GENERATE_DIAGRAM",
+        title: "Auth Flow",
+        direction: "LR",
+        nodes: [
+          { key: "n1", label: "Login", kind: "start_end", column: 0, row: 0, description: null },
+          { key: "n2", label: "API", kind: "service", column: 1, row: 0, description: null },
+        ],
+        edges: [{ fromKey: "n1", toKey: "n2", label: "JWT", lineStyle: "solid" }],
+      },
+      proposedOperations: {
+        createsCount: 4,
+        movesCount: 0,
+        updatesCount: 0,
+        nodeCount: 2,
+        edgeCount: 1,
+      },
+    };
+
+    const diagHtml = renderToStaticMarkup(
+      <AiPanel
+        isOpen
+        isServerBoard
+        canGenerate
+        canApply
+        selectedObjectIds={[]}
+        controller={makeController({ jobs: [diagramJob], selectedJob: diagramJob })}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(diagHtml).toContain("aria-expanded=\"false\"");
+    expect(diagHtml).toContain("+4 object(s)");
+    expect(diagHtml).toContain("Show all");
+
+    const diagBreakdown = describeProposedObjects(diagramJob.result!);
+    expect(diagBreakdown.createsCount).toBe(4);
+    expect(diagBreakdown.groups.map((g) => g.heading)).toEqual([
+      "Frame",
+      "Nodes / Shapes",
+      "Connectors / Edges",
+    ]);
+    expect(diagBreakdown.groups[2]?.items[0]?.label).toBe("Login → API");
+
+    const critiqueJob: AiJobSummary = {
+      ...completedClusterJob,
+      id: "job-crit",
+      type: "DESIGN_CRITIQUE",
+      requiresApproval: false,
+      result: {
+        type: "DESIGN_CRITIQUE",
+        overallScore: 7,
+        summary: "Solid foundation",
+        strengths: ["Clear flow"],
+        issues: [
+          {
+            id: "iss-1",
+            severity: "critical",
+            category: "Reliability",
+            title: "Single DB",
+            description: "No replica",
+            recommendation: "Add replica",
+            affectedObjectIds: ["n1"],
+          },
+        ],
+      },
+      proposedOperations: { createsCount: 4, movesCount: 0, updatesCount: 0, itemCount: 1 },
+    };
+
+    const critiqueHtml = renderToStaticMarkup(
+      <AiPanel
+        isOpen
+        isServerBoard
+        canGenerate
+        canApply
+        selectedObjectIds={[]}
+        controller={makeController({ jobs: [critiqueJob], selectedJob: critiqueJob })}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(critiqueHtml).toContain("Comments + cards");
+    expect(critiqueHtml).toContain("Comments only");
+    expect(critiqueHtml).toContain("Cards only");
+    expect(critiqueHtml).toContain("Post comments &amp; add");
+    expect(critiqueHtml).toContain("1 comment(s)");
+
+    const commentsOnly = describeProposedObjects(critiqueJob.result!, { applyMode: "comments" });
+    expect(commentsOnly.createsCount).toBe(0);
+    expect(commentsOnly.commentsCount).toBe(1);
+    expect(commentsOnly.groups[0]?.items[0]?.meta).toContain("pin on n1");
   });
 });

@@ -531,6 +531,67 @@ describe("Mirro AI jobs API + Worker + CRDT + Realtime integration", () => {
       .expect(200);
     expect(rejectRes.body.job.decision).toBe("REJECTED");
 
+    // DESIGN_CRITIQUE posts anchored relational comments atomically & idempotently
+    const critiqueJobRes = await request(server.app)
+      .post(`/api/boards/${boardId}/ai/jobs`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .send({ type: "DESIGN_CRITIQUE" })
+      .expect(202);
+    const critiqueJobId = critiqueJobRes.body.job.id as string;
+
+    const critiqueProvider: AiCompletionProvider = {
+      generateStructured: vi.fn().mockResolvedValue({
+        output: {
+          type: "DESIGN_CRITIQUE",
+          overallScore: 6,
+          summary: "Needs redundancy",
+          strengths: ["Simple layout"],
+          issues: [
+            {
+              id: "iss-1",
+              severity: "critical",
+              category: "Reliability",
+              title: "Single point of failure",
+              description: "Checkout note has no fallback",
+              recommendation: "Add retry and fallback queue",
+              affectedObjectIds: [noteIds[0]!],
+            },
+          ],
+        },
+        usage: { model: "gpt-4o-mini", promptTokens: 20, completionTokens: 30, totalTokens: 50 },
+      }),
+    };
+    await executeAiJob({ jobId: critiqueJobId, provider: critiqueProvider, ports });
+
+    const critiqueApply1 = await request(server.app)
+      .post(`/api/boards/${boardId}/ai/jobs/${critiqueJobId}/apply`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .send({ applyMode: "both" })
+      .expect(200);
+    expect(critiqueApply1.body.replayed).toBe(false);
+    expect(critiqueApply1.body.createdCommentIds).toHaveLength(1);
+    expect(critiqueApply1.body.createdObjectIds.length).toBeGreaterThan(0);
+
+    const critiqueCommentsRes = await request(server.app)
+      .get(`/api/boards/${boardId}/comments`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .expect(200);
+    const createdComment = critiqueCommentsRes.body.comments.find(
+      (c: { id: string }) => c.id === critiqueApply1.body.createdCommentIds[0],
+    );
+    expect(createdComment).toBeDefined();
+    expect(createdComment.objectId).toBe(noteIds[0]);
+    expect(createdComment.content).toContain("Single point of failure");
+
+    // Re-applying critique must NOT duplicate comments
+    const critiqueApply2 = await request(server.app)
+      .post(`/api/boards/${boardId}/ai/jobs/${critiqueJobId}/apply`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .send({ applyMode: "both" })
+      .expect(200);
+    expect(critiqueApply2.body.replayed).toBe(true);
+    expect(critiqueApply2.body.createdCommentIds).toEqual([]);
+
     const persisted = await server.persistence.loadState(boardId);
     const hydrated = hydrateBoardDoc(persisted.snapshot, persisted.updates);
     try {

@@ -1,4 +1,10 @@
-import { isActiveAiJobStatus, type AiJobSummary, type AiJobType } from "@mirro/shared";
+import {
+  isActiveAiJobStatus,
+  type AiJobSummary,
+  type AiJobType,
+  type ApplyAiJobResponse,
+  type CritiqueApplyMode,
+} from "@mirro/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, type MirroApiClient } from "../api/mirro-api-client.js";
 
@@ -24,6 +30,7 @@ export interface UseAiJobsOptions {
   readonly apiClient: MirroApiClient;
   readonly isOpen: boolean;
   readonly onNotify?: (tone: "info" | "success" | "warning" | "error", text: string) => void;
+  readonly onJobApplied?: (response: ApplyAiJobResponse) => void;
 }
 
 export interface AiJobsController {
@@ -44,7 +51,11 @@ export interface AiJobsController {
     selectedObjectIds?: readonly string[];
   }) => Promise<AiJobSummary | null>;
   readonly cancelJob: (jobId: string) => Promise<void>;
-  readonly applyJob: (jobId: string, selectedItemIds?: readonly string[]) => Promise<boolean>;
+  readonly applyJob: (
+    jobId: string,
+    selectedItemIds?: readonly string[],
+    applyMode?: CritiqueApplyMode,
+  ) => Promise<boolean>;
   readonly rejectJob: (jobId: string, reason?: string) => Promise<void>;
   readonly rerunJob: (job: AiJobSummary) => Promise<AiJobSummary | null>;
 }
@@ -58,6 +69,7 @@ export function useAiJobs({
   apiClient,
   isOpen,
   onNotify,
+  onJobApplied,
 }: UseAiJobsOptions): AiJobsController {
   const [jobs, setJobs] = useState<AiJobSummary[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
@@ -241,7 +253,11 @@ export function useAiJobs({
   );
 
   const applyJob = useCallback(
-    async (jobId: string, selectedItemIds?: readonly string[]): Promise<boolean> => {
+    async (
+      jobId: string,
+      selectedItemIds?: readonly string[],
+      applyMode?: CritiqueApplyMode,
+    ): Promise<boolean> => {
       if (!boardId) return false;
       setIsApplying(true);
       setError(null);
@@ -256,16 +272,25 @@ export function useAiJobs({
             ...(selectedItemIds && selectedItemIds.length > 0
               ? { selectedItemIds: [...selectedItemIds] }
               : {}),
+            ...(applyMode ? { applyMode } : {}),
           },
           idempotencyKey,
         );
         upsertJob(response.job);
-        onNotify?.(
-          "success",
-          response.replayed
-            ? "AI proposal was already applied."
-            : "AI changes applied to the board and synced live.",
-        );
+        onJobApplied?.(response);
+        const commentCount = response.createdCommentIds?.length ?? 0;
+        if (response.replayed) {
+          onNotify?.("success", "AI proposal was already applied.");
+        } else if (commentCount > 0 && response.createdObjectIds.length > 0) {
+          onNotify?.(
+            "success",
+            `Posted ${commentCount} critique comment(s) and updated the board.`,
+          );
+        } else if (commentCount > 0) {
+          onNotify?.("success", `Posted ${commentCount} critique comment(s) on the board.`);
+        } else {
+          onNotify?.("success", "AI changes applied to the board and synced live.");
+        }
         return true;
       } catch (err) {
         const msg = formatAiError(err);
@@ -281,7 +306,7 @@ export function useAiJobs({
         setIsApplying(false);
       }
     },
-    [apiClient, boardId, onNotify, refreshJobs, upsertJob],
+    [apiClient, boardId, onJobApplied, onNotify, refreshJobs, upsertJob],
   );
 
   const rejectJob = useCallback(

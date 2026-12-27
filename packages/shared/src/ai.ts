@@ -399,6 +399,9 @@ export const CreateAiJobRequestSchema = z
 export type CreateAiJobRequest = z.infer<typeof CreateAiJobRequestSchema>;
 export type CreateAiJobRequestInput = z.input<typeof CreateAiJobRequestSchema>;
 
+export const CritiqueApplyModeSchema = z.enum(["both", "comments", "board"]);
+export type CritiqueApplyMode = z.infer<typeof CritiqueApplyModeSchema>;
+
 export const ApplyAiJobRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(AI_INPUT_LIMITS.maxIdempotencyKeyChars).optional(),
@@ -407,6 +410,7 @@ export const ApplyAiJobRequestSchema = z
       .max(100)
       .optional()
       .transform((ids) => (ids ? Array.from(new Set(ids)) : undefined)),
+    applyMode: CritiqueApplyModeSchema.optional(),
   })
   .strict();
 export type ApplyAiJobRequest = z.infer<typeof ApplyAiJobRequestSchema>;
@@ -466,6 +470,7 @@ export const ApplyAiJobResponseSchema = z.object({
   documentVersion: z.number().int().positive(),
   createdObjectIds: z.array(z.string()),
   updatedObjectIds: z.array(z.string()),
+  createdCommentIds: z.array(z.string()).default([]),
   replayed: z.boolean(),
 });
 export type ApplyAiJobResponse = z.infer<typeof ApplyAiJobResponseSchema>;
