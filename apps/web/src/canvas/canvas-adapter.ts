@@ -8,6 +8,7 @@ import type {
   Rect,
   Viewport,
 } from "@mirro/canvas-engine";
+import type { CollaboratorState } from "@mirro/shared";
 import type { RefObject } from "react";
 import type { BoardTransientStore } from "./transient-store.js";
 
@@ -19,7 +20,8 @@ export type ToolMode =
   | "ellipse"
   | "text"
   | "connector"
-  | "frame";
+  | "frame"
+  | "comment";
 
 export interface ContextMenuRequest {
   readonly screenPoint: Point;
@@ -58,6 +60,9 @@ export interface BoardCanvasProps {
   isSpacePressed?: boolean;
   selectedObjectIds?: readonly string[];
   editingObjectId?: string | null;
+  isReadOnly?: boolean;
+  canComment?: boolean;
+  collaborators?: readonly CollaboratorState[];
   transientStore?: BoardTransientStore;
   viewportRef?: RefObject<BoardViewportHandle | null>;
   onZoomChange?: (zoom: number) => void;
@@ -75,4 +80,5 @@ export interface BoardCanvasProps {
     connectionPatch?: ConnectorConnectionPatch,
   ) => void;
   onRequestContextMenu?: (request: ContextMenuRequest) => void;
+  onPlaceCommentPin?: (worldPoint: Point) => void;
 }

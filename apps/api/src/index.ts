@@ -1,48 +1,69 @@
-import { HealthResponseSchema } from "@mirro/shared";
-import cors from "cors";
+import { createPrismaClient } from "@mirro/database";
 import dotenv from "dotenv";
-import express, { type NextFunction, type Request, type Response } from "express";
 import { resolve } from "node:path";
+import { loadApiConfig } from "./config/env.js";
+import { createLogger } from "./lib/logger.js";
+import { createMirroServer } from "./server.js";
 
 dotenv.config({ path: resolve(import.meta.dirname, "../../../.env") });
 dotenv.config();
 
-const port = Number(process.env.API_PORT ?? 4000);
-const corsOrigin = process.env.CORS_ORIGIN ?? "http://localhost:5173";
+const config = loadApiConfig();
+const logger = createLogger({ level: config.logLevel, service: "api" });
+// Create PrismaClient AFTER dotenv loads DATABASE_URL (ESM imports are hoisted).
+const prisma = createPrismaClient(config.databaseUrl);
 
-const app = express();
+const mirroServer = await createMirroServer({ prisma, config, logger });
+const port = await mirroServer.start(config.port);
 
-app.use(cors({ origin: corsOrigin }));
-app.use(express.json());
+logger.info(
+  `[api] Mirro server listening on http://localhost:${port} (REST /api, health /health, ready /ready, WS /ws)`,
+  { env: config.nodeEnv, port },
+);
 
-app.get("/health", (_req: Request, res: Response) => {
-  const payload = HealthResponseSchema.parse({
-    status: "ok",
-    service: "api",
-    timestamp: new Date().toISOString(),
-  });
-  res.status(200).json(payload);
-});
+let shuttingDown = false;
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  logger.info(`[api] Received ${signal}, draining and shutting down...`);
+  const forceExitTimer = setTimeout(() => {
+    logger.error("[api] Graceful shutdown timed out, forcing exit");
+    process.exit(1);
+  }, config.shutdownTimeoutMs);
+  forceExitTimer.unref();
 
-app.use((_req: Request, res: Response) => {
-  res.status(404).json({ error: "Not Found" });
-});
-
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  console.error("[api] Unhandled error:", err.message);
-  res.status(500).json({ error: "Internal Server Error" });
-});
-
-const server = app.listen(port, () => {
-  console.log(`[api] Mirro API listening on http://localhost:${port}`);
-});
-
-function shutdown(signal: string): void {
-  console.log(`[api] Received ${signal}, shutting down...`);
-  server.close(() => {
-    process.exit(0);
-  });
+  try {
+    await mirroServer.close();
+  } catch (err) {
+    logger.error("[api] Error closing server resources", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    exitCode = 1;
+  } finally {
+    await prisma.$disconnect().catch((err: unknown) => {
+      logger.error("[api] Error disconnecting Prisma", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+    clearTimeout(forceExitTimer);
+    process.exit(exitCode);
+  }
 }
 
-process.on("SIGINT", () => shutdown("SIGINT"));
-process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => {
+  void shutdown("SIGINT");
+});
+process.on("SIGTERM", () => {
+  void shutdown("SIGTERM");
+});
+process.on("unhandledRejection", (reason) => {
+  logger.error("[api] Unhandled promise rejection", {
+    error: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+process.on("uncaughtException", (err) => {
+  logger.error("[api] Uncaught exception", { error: err.message });
+  void shutdown("uncaughtException", 1);
+});

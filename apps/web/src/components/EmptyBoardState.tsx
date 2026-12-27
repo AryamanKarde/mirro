@@ -3,8 +3,11 @@ import { memo } from "react";
 import { FrameIcon, LayoutSampleIcon, RectangleIcon, StickyNoteIcon, TextIcon } from "./Icons.js";
 
 export interface EmptyBoardStateProps {
+  isReadOnly?: boolean;
+  canComment?: boolean;
   onQuickAdd: (tool: CreateToolType) => void;
   onLoadSampleBoard: () => void;
+  onOpenTemplates?: () => void;
   onOpenShortcuts: () => void;
 }
 
@@ -14,10 +17,38 @@ export interface EmptyBoardStateProps {
  * drawing tools remain usable everywhere around it.
  */
 function EmptyBoardStateComponent({
+  isReadOnly = false,
+  canComment = false,
   onQuickAdd,
   onLoadSampleBoard,
+  onOpenTemplates,
   onOpenShortcuts,
 }: EmptyBoardStateProps) {
+  if (isReadOnly) {
+    return (
+      <div className="empty-board-layer" role="region" aria-label="Empty board notice">
+        <div className="empty-board-card">
+          <div className="empty-board-glyph" aria-hidden="true">
+            <span className="empty-glyph-note" />
+            <span className="empty-glyph-shape" />
+          </div>
+          <h2 className="empty-board-title">This board is empty</h2>
+          <p className="empty-board-subtitle">
+            {canComment
+              ? "You have comment-only access. You can pan, zoom, and pin comments while waiting for editors to add content."
+              : "You have view-only access to this board."}
+          </p>
+          <div className="empty-board-footer">
+            <button type="button" className="empty-sample-link" onClick={onOpenShortcuts}>
+              <span>Shortcuts</span>
+              <kbd className="empty-kbd">?</kbd>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="empty-board-layer" role="region" aria-label="Empty board onboarding">
       <div className="empty-board-card">
@@ -62,8 +93,18 @@ function EmptyBoardStateComponent({
         </div>
 
         <div className="empty-board-footer">
+          {onOpenTemplates && (
+            <>
+              <button type="button" className="empty-sample-link" onClick={onOpenTemplates}>
+                <LayoutSampleIcon />
+                <span>Browse templates</span>
+              </button>
+              <span className="empty-footer-dot" aria-hidden="true">
+                ·
+              </span>
+            </>
+          )}
           <button type="button" className="empty-sample-link" onClick={onLoadSampleBoard}>
-            <LayoutSampleIcon />
             <span>Load sample board</span>
           </button>
           <span className="empty-footer-dot" aria-hidden="true">

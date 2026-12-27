@@ -1,12 +1,94 @@
 import { describe, expect, it } from "vitest";
-import { BoardObjectSchema, BoardRoleSchema, HealthResponseSchema } from "./index.js";
+import {
+  AccessRevocationEventSchema,
+  BoardAccessModeSchema,
+  BoardObjectSchema,
+  BoardRoleSchema,
+  HealthResponseSchema,
+  PermissionCodeSchema,
+  RealtimeMetaMessageSchema,
+  RegisterRequestSchema,
+  WorkspaceRoleSchema,
+} from "./index.js";
 
 const ts = "2026-12-24T12:00:00.000Z";
 
 describe("@mirro/shared", () => {
-  it("validates board roles", () => {
-    expect(BoardRoleSchema.parse("OWNER")).toBe("OWNER");
+  it("validates workspace and board roles", () => {
+    expect(WorkspaceRoleSchema.parse("OWNER")).toBe("OWNER");
+    expect(WorkspaceRoleSchema.parse("ADMIN")).toBe("ADMIN");
+    expect(WorkspaceRoleSchema.safeParse("SUPERUSER").success).toBe(false);
+
+    expect(BoardRoleSchema.parse("EDITOR")).toBe("EDITOR");
+    expect(BoardRoleSchema.parse("COMMENTER")).toBe("COMMENTER");
+    expect(BoardRoleSchema.parse("VIEWER")).toBe("VIEWER");
+    expect(BoardRoleSchema.safeParse("OWNER").success).toBe(false);
     expect(BoardRoleSchema.safeParse("ADMIN").success).toBe(false);
+
+    expect(BoardAccessModeSchema.parse("INHERIT")).toBe("INHERIT");
+    expect(BoardAccessModeSchema.parse("RESTRICTED")).toBe("RESTRICTED");
+    expect(PermissionCodeSchema.parse("workspace.manage_members")).toBe("workspace.manage_members");
+    expect(PermissionCodeSchema.parse("ai.apply")).toBe("ai.apply");
+  });
+
+  it("validates auth and revocation schemas", () => {
+    const parsed = RegisterRequestSchema.parse({
+      email: "  Alice@Example.COM ",
+      password: "strong-password-123",
+      displayName: "Alice",
+    });
+    expect(parsed.email).toBe("alice@example.com");
+    expect(
+      RegisterRequestSchema.safeParse({
+        email: "bad",
+        password: "short",
+        displayName: "",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AccessRevocationEventSchema.parse({
+        type: "board_grant_removed",
+        workspaceId: "ws-1",
+        boardId: "bd-1",
+        userId: "u-1",
+        occurredAt: ts,
+      }).type,
+    ).toBe("board_grant_removed");
+  });
+
+  it("validates realtime comment and notification meta messages", () => {
+    expect(
+      RealtimeMetaMessageSchema.parse({
+        type: "comments_changed",
+        boardId: "bd-1",
+        action: "created",
+        commentId: "c-1",
+        parentId: null,
+      }),
+    ).toEqual({
+      type: "comments_changed",
+      boardId: "bd-1",
+      action: "created",
+      commentId: "c-1",
+      parentId: null,
+    });
+    expect(
+      RealtimeMetaMessageSchema.safeParse({
+        type: "comments_changed",
+        boardId: "bd-1",
+        action: "unknown_action",
+      }).success,
+    ).toBe(false);
+    expect(
+      RealtimeMetaMessageSchema.parse({
+        type: "notification_created",
+        serverTime: ts,
+      }),
+    ).toEqual({
+      type: "notification_created",
+      serverTime: ts,
+    });
   });
 
   it("validates health response schema", () => {

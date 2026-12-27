@@ -5,7 +5,7 @@ import {
   resolveDragPointerMove,
   resolveDragPointerUp,
 } from "./drag-gesture.js";
-import type { DragPreviewState, ResizePreviewState } from "./interaction-state.js";
+import type { DragPreviewState, ResizePreviewState, RotatePreviewState } from "./interaction-state.js";
 
 const TS = "2026-12-25T00:00:00.000Z";
 
@@ -214,5 +214,46 @@ describe("drag-gesture helpers", () => {
     const resizedConn = resized[2] as ConnectorObject;
     expect(resizedConn.start).toEqual({ x: 140, y: 40 });
     expect(resizedConn.end).toEqual({ x: 200, y: 40 });
+  });
+
+  it("applies rotation preview and updates attached connector endpoints live", () => {
+    const a = makeNote("a", { x: 0, y: 0, width: 100, height: 100, rotation: 0 });
+    const b = makeNote("b", { x: 250, y: 0, width: 100, height: 100, rotation: 0 });
+    const conn: ConnectorObject = {
+      id: "c-rot",
+      type: "connector",
+      x: 100,
+      y: 50,
+      width: 150,
+      height: 1,
+      zIndex: -100,
+      start: { x: 100, y: 50 },
+      end: { x: 250, y: 50 },
+      sourceId: "a",
+      targetId: "b",
+      strokeColor: "#475569",
+      strokeWidth: 2,
+      lineStyle: "solid",
+      startArrow: "none",
+      endArrow: "arrow",
+      updatedAt: TS,
+      updatedBy: "u1",
+    };
+
+    const rotate: RotatePreviewState = {
+      pointerId: 1,
+      objectId: "a",
+      centerWorld: { x: 50, y: 50 },
+      initialRotation: 0,
+      startPointerAngleDeg: 0,
+      currentRotation: 45,
+    };
+
+    const rotated = applyTransientPreviews([a, b, conn], null, null, rotate);
+    expect((rotated[0] as StickyNoteObject).rotation).toBe(45);
+    const rotatedConn = rotated[2] as ConnectorObject;
+    // At 45deg, square half-diagonal reaches x = 50 + 50*sqrt(2) ~= 120.71
+    expect(rotatedConn.start.x).toBeCloseTo(50 + 50 * Math.SQRT2, 1);
+    expect(rotatedConn.start.y).toBeCloseTo(50, 1);
   });
 });

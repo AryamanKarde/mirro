@@ -1,15 +1,22 @@
+import type { CollaboratorState, RealtimeConnectionStatus } from "@mirro/shared";
 import { memo, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
+import type { NetworkStatusResult } from "../collaboration/useNetworkStatus.js";
 import type { PersistenceStatus } from "../persistence/useBoardPersistence.js";
+import { CollaboratorPresenceBar } from "./CollaboratorPresenceBar.js";
 import {
+  BellIcon,
+  CommentIcon,
   DownloadIcon,
   FitContentIcon,
+  HistoryIcon,
   KeyboardIcon,
   LayoutSampleIcon,
   MagnetIcon,
   MapIcon,
   MoreHorizontalIcon,
   RedoIcon,
+  SparklesIcon,
   TrashIcon,
   UndoIcon,
   UploadIcon,
@@ -22,18 +29,42 @@ export interface TopToolbarProps {
   snapEnabled: boolean;
   isMiniMapOpen: boolean;
   isShortcutsOpen: boolean;
+  isAiPanelOpen?: boolean;
+  aiActiveCount?: number;
+  isCommentsOpen?: boolean;
+  openCommentCount?: number;
+  isNotificationsOpen?: boolean;
+  unreadNotificationCount?: number;
+  isHistoryOpen?: boolean;
+  networkStatus?: NetworkStatusResult;
   canUndo: boolean;
   canRedo: boolean;
   undoLabel: string | null;
   redoLabel: string | null;
   persistenceStatus: PersistenceStatus;
   persistenceError: string | null;
+  storageMode?: "local" | "server";
+  isGuestShare?: boolean;
+  realtimeStatus?: RealtimeConnectionStatus;
+  realtimeError?: string | null;
+  isReadOnly?: boolean;
+  canExport?: boolean;
+  readOnlyReason?: string | null;
+  collaborators?: readonly CollaboratorState[];
+  onOpenBoards?: () => void;
+  onOpenShare?: () => void;
+  onRetrySave?: () => void;
   onRenameBoard: (title: string) => void;
   onUndo: () => void;
   onRedo: () => void;
   onToggleSnap: () => void;
   onToggleMiniMap: () => void;
   onToggleShortcuts: () => void;
+  onToggleAiPanel?: () => void;
+  onToggleComments?: () => void;
+  onToggleNotifications?: () => void;
+  onToggleHistory?: () => void;
+  onOpenTemplates?: () => void;
   onFitToContent: () => void;
   onSelectAll: () => void;
   onExportBoard: () => void;
@@ -42,35 +73,125 @@ export interface TopToolbarProps {
   onClearBoard: () => void;
 }
 
-function getPersistenceBadge(status: PersistenceStatus, error: string | null): {
+function getRealtimeBadge(
+  status: RealtimeConnectionStatus,
+  error: string | null,
+  isReadOnly: boolean,
+  readOnlyReason: string | null,
+): {
   label: string;
   title: string;
   className: string;
 } {
+  if (isReadOnly && (status === "connected" || status === "syncing")) {
+    return {
+      label: "Read-only",
+      title: readOnlyReason ?? "You have view-only access to this board",
+      className: "is-readonly",
+    };
+  }
   switch (status) {
+    case "connecting":
+      return {
+        label: "Connecting…",
+        title: "Connecting to live collaboration session…",
+        className: "is-saving",
+      };
+    case "connected":
+      return {
+        label: "Live",
+        title: "Connected — changes sync in real time",
+        className: "is-saved",
+      };
+    case "syncing":
+      return {
+        label: "Syncing…",
+        title: "Syncing changes with collaborators…",
+        className: "is-saving",
+      };
+    case "reconnecting":
+      return {
+        label: "Reconnecting…",
+        title: error ?? "Connection interrupted — reconnecting automatically…",
+        className: "is-saving",
+      };
+    case "offline":
+      return {
+        label: "Offline",
+        title: error ?? "Offline — edits are kept locally and will merge on reconnect",
+        className: "is-error",
+      };
+    case "unauthorized":
+      return {
+        label: "No access",
+        title: error ?? "Your access to this board was denied or revoked",
+        className: "is-error",
+      };
+    case "error":
+      return {
+        label: "Sync error",
+        title: error ?? "Real-time collaboration error",
+        className: "is-error",
+      };
+    case "local":
+    default:
+      return {
+        label: "Cloud",
+        title: "Synced with Mirro server",
+        className: "",
+      };
+  }
+}
+
+function getPersistenceBadge(
+  status: PersistenceStatus,
+  error: string | null,
+  storageMode: "local" | "server",
+): {
+  label: string;
+  title: string;
+  className: string;
+} {
+  const scope = storageMode === "server" ? "on server" : "locally in this browser";
+  switch (status) {
+    case "loading":
+      return {
+        label: "Loading…",
+        title: "Loading board from server…",
+        className: "is-saving",
+      };
     case "saved":
       return {
         label: "Saved",
-        title: "All changes saved locally in this browser",
+        title: `All changes saved ${scope}`,
         className: "is-saved",
       };
     case "saving":
       return {
         label: "Saving…",
-        title: "Saving changes locally…",
+        title: `Saving changes ${scope}…`,
         className: "is-saving",
+      };
+    case "offline":
+      return {
+        label: "Offline",
+        title: error ?? "Offline — changes kept in a recovery draft until reconnected",
+        className: "is-error",
       };
     case "error":
       return {
         label: "Not saved",
-        title: error ?? "Changes could not be saved locally",
+        title: error ?? `Changes could not be saved ${scope}`,
         className: "is-error",
       };
     case "idle":
     default:
       return {
-        label: "Local",
-        title: "Stored locally in this browser",
+        label: storageMode === "server" ? "Cloud" : "Local",
+        title:
+          storageMode === "server"
+            ? "Synced with Mirro server"
+            : "Stored locally in this browser",
         className: "",
       };
   }
@@ -86,18 +207,42 @@ function TopToolbarComponent({
   snapEnabled,
   isMiniMapOpen,
   isShortcutsOpen,
+  isAiPanelOpen = false,
+  aiActiveCount = 0,
+  isCommentsOpen = false,
+  openCommentCount = 0,
+  isNotificationsOpen = false,
+  unreadNotificationCount = 0,
+  isHistoryOpen = false,
+  networkStatus,
   canUndo,
   canRedo,
   undoLabel,
   redoLabel,
   persistenceStatus,
   persistenceError,
+  storageMode = "local",
+  isGuestShare = false,
+  realtimeStatus = "local",
+  realtimeError = null,
+  isReadOnly = false,
+  canExport = true,
+  readOnlyReason = null,
+  collaborators = [],
+  onOpenBoards,
+  onOpenShare,
+  onRetrySave,
   onRenameBoard,
   onUndo,
   onRedo,
   onToggleSnap,
   onToggleMiniMap,
   onToggleShortcuts,
+  onToggleAiPanel,
+  onToggleComments,
+  onToggleNotifications,
+  onToggleHistory,
+  onOpenTemplates,
   onFitToContent,
   onSelectAll,
   onExportBoard,
@@ -114,7 +259,15 @@ function TopToolbarComponent({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const badge = getPersistenceBadge(persistenceStatus, persistenceError);
+  const badge =
+    storageMode === "server" && realtimeStatus !== "local"
+      ? getRealtimeBadge(realtimeStatus, realtimeError, isReadOnly, readOnlyReason)
+      : getPersistenceBadge(persistenceStatus, persistenceError, storageMode);
+
+  const isDuplicateNetworkBadge =
+    networkStatus !== undefined &&
+    (badge.label === networkStatus.label ||
+      (networkStatus.status === "reconnecting" && badge.label === "Connecting…"));
 
   const closeMenu = () => {
     setMenuOpen(false);
@@ -192,7 +345,7 @@ function TopToolbarComponent({
           M
         </span>
 
-        {isEditingTitle ? (
+        {isEditingTitle && !isReadOnly ? (
           <input
             ref={titleInputRef}
             type="text"
@@ -204,6 +357,14 @@ function TopToolbarComponent({
             onBlur={commitTitle}
             onKeyDown={handleTitleKeyDown}
           />
+        ) : isReadOnly ? (
+          <span
+            className="board-title-readonly"
+            title={readOnlyReason ?? "Read-only board title"}
+            aria-label={`Board title: ${boardTitle}`}
+          >
+            <span className="board-title">{boardTitle}</span>
+          </span>
         ) : (
           <button
             type="button"
@@ -219,13 +380,71 @@ function TopToolbarComponent({
           </button>
         )}
 
-        <span
-          className={`local-badge ${badge.className}`}
-          title={badge.title}
-          aria-live="polite"
-        >
-          {badge.label}
-        </span>
+        {!isDuplicateNetworkBadge && (
+          <span
+            className={`local-badge ${badge.className}`}
+            title={badge.title}
+            aria-live="polite"
+          >
+            {badge.label}
+          </span>
+        )}
+
+        {networkStatus && (
+          <span
+            className={`network-pill is-${networkStatus.status}`}
+            title={networkStatus.detail}
+            aria-label={`Network status: ${networkStatus.label}`}
+            aria-live="polite"
+          >
+            <span className="network-pill-dot" aria-hidden="true" />
+            <span>{networkStatus.label}</span>
+          </span>
+        )}
+
+        {storageMode === "server" && collaborators.length > 0 && (
+          <CollaboratorPresenceBar collaborators={collaborators} />
+        )}
+
+        {isGuestShare && (
+          <span className="guest-share-badge" title="Viewing via board share link">
+            Guest
+          </span>
+        )}
+
+        {onOpenShare && storageMode === "server" && !isGuestShare && (
+          <button
+            type="button"
+            className="board-share-btn"
+            onClick={onOpenShare}
+          >
+            Share
+          </button>
+        )}
+
+        {onRetrySave &&
+          (persistenceStatus === "error" ||
+            persistenceStatus === "offline" ||
+            realtimeStatus === "error" ||
+            realtimeStatus === "offline") && (
+            <button
+              type="button"
+              className="board-retry-btn"
+              onClick={onRetrySave}
+            >
+              Retry
+            </button>
+          )}
+
+        {onOpenBoards && (
+          <button
+            type="button"
+            className="board-nav-btn"
+            onClick={onOpenBoards}
+          >
+            Boards
+          </button>
+        )}
 
         <span className="toolbar-divider" aria-hidden="true" />
 
@@ -234,7 +453,7 @@ function TopToolbarComponent({
           shortcut={["Ctrl", "Z"]}
           placement="bottom"
           className="tool-button-sm"
-          disabled={!canUndo}
+          disabled={isReadOnly || !canUndo}
           onClick={onUndo}
         >
           <UndoIcon />
@@ -245,7 +464,7 @@ function TopToolbarComponent({
           shortcut={["Ctrl", "Shift", "Z"]}
           placement="bottom"
           className="tool-button-sm"
-          disabled={!canRedo}
+          disabled={isReadOnly || !canRedo}
           onClick={onRedo}
         >
           <RedoIcon />
@@ -318,6 +537,7 @@ function TopToolbarComponent({
                 type="button"
                 role="menuitem"
                 className="dropdown-item"
+                disabled={!canExport}
                 onClick={() => {
                   onExportBoard();
                   closeMenu();
@@ -326,12 +546,13 @@ function TopToolbarComponent({
                 <span className="dropdown-item-icon">
                   <DownloadIcon />
                 </span>
-                <span className="dropdown-item-label">Export board (JSON)</span>
+                <span className="dropdown-item-label">Export board (PNG/SVG/PDF/JSON)…</span>
               </button>
               <button
                 type="button"
                 role="menuitem"
                 className="dropdown-item"
+                disabled={isReadOnly}
                 onClick={() => {
                   closeMenu();
                   fileInputRef.current?.click();
@@ -343,10 +564,28 @@ function TopToolbarComponent({
                 <span className="dropdown-item-label">Import board (JSON)</span>
               </button>
               <div className="dropdown-divider" role="separator" />
+              {onOpenTemplates && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item"
+                  disabled={isReadOnly && storageMode !== "server"}
+                  onClick={() => {
+                    onOpenTemplates();
+                    closeMenu();
+                  }}
+                >
+                  <span className="dropdown-item-icon">
+                    <LayoutSampleIcon />
+                  </span>
+                  <span className="dropdown-item-label">Templates…</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
                 className="dropdown-item"
+                disabled={isReadOnly}
                 onClick={() => {
                   onLoadSampleBoard();
                   closeMenu();
@@ -360,7 +599,7 @@ function TopToolbarComponent({
               <button
                 type="button"
                 role="menuitem"
-                disabled={objectCount === 0}
+                disabled={isReadOnly || objectCount === 0}
                 className={`dropdown-item ${confirmClear ? "is-danger-confirm" : "is-danger"}`}
                 onClick={() => {
                   if (!confirmClear) {
@@ -384,6 +623,73 @@ function TopToolbarComponent({
       </header>
 
       <div className="hud-panel hud-top-right" role="toolbar" aria-label="Workspace preferences">
+        {onToggleNotifications && !isGuestShare && (
+          <TooltipButton
+            label={isNotificationsOpen ? "Hide notifications" : "Notifications"}
+            placement="bottom"
+            className={`tool-button-sm toolbar-badge-btn ${isNotificationsOpen ? "is-active" : ""}`}
+            aria-pressed={isNotificationsOpen}
+            onClick={onToggleNotifications}
+          >
+            <BellIcon />
+            {unreadNotificationCount > 0 && (
+              <span
+                className="toolbar-count-badge is-alert"
+                aria-label={`${unreadNotificationCount} unread notifications`}
+              >
+                {unreadNotificationCount > 99 ? "99+" : unreadNotificationCount}
+              </span>
+            )}
+          </TooltipButton>
+        )}
+        {onToggleComments && (
+          <TooltipButton
+            label={isCommentsOpen ? "Hide comments" : "Comments & threads"}
+            placement="bottom"
+            className={`tool-button-sm toolbar-badge-btn ${isCommentsOpen ? "is-active" : ""}`}
+            aria-pressed={isCommentsOpen}
+            onClick={onToggleComments}
+          >
+            <CommentIcon />
+            {openCommentCount > 0 && (
+              <span className="toolbar-count-badge" aria-label={`${openCommentCount} open threads`}>
+                {openCommentCount > 99 ? "99+" : openCommentCount}
+              </span>
+            )}
+          </TooltipButton>
+        )}
+        {onToggleHistory && (
+          <TooltipButton
+            label={isHistoryOpen ? "Hide history" : "History of changes"}
+            placement="bottom"
+            className={`tool-button-sm ${isHistoryOpen ? "is-active" : ""}`}
+            aria-pressed={isHistoryOpen}
+            onClick={onToggleHistory}
+          >
+            <HistoryIcon />
+          </TooltipButton>
+        )}
+        {(onToggleNotifications || onToggleComments || onToggleHistory) && (
+          <span className="toolbar-divider" aria-hidden="true" />
+        )}
+        {onToggleAiPanel && (
+          <>
+            <button
+              type="button"
+              className={`ai-toolbar-btn ${isAiPanelOpen ? "is-active" : ""}`}
+              aria-pressed={isAiPanelOpen}
+              aria-label="Toggle AI Assistant"
+              title="AI Assistant"
+              onClick={onToggleAiPanel}
+            >
+              <SparklesIcon className="ai-toolbar-icon" />
+              <span>AI</span>
+              {aiActiveCount > 0 && <span className="ai-toolbar-dot" aria-hidden="true" />}
+            </button>
+            <span className="toolbar-divider" aria-hidden="true" />
+          </>
+        )}
+
         <TooltipButton
           label={snapEnabled ? "Snapping on (hold Alt to bypass)" : "Snapping off"}
           placement="bottom"

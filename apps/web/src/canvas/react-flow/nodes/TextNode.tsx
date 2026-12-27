@@ -67,6 +67,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
   const { object } = data;
   const {
     isSelectMode,
+    isReadOnly,
     onObjectPointerDown,
     onObjectContextMenu,
     onStartEdit,
@@ -90,6 +91,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
       style={{
         width: object.width,
         minHeight: object.height,
+        transform: object.rotation ? `rotate(${object.rotation}deg)` : undefined,
         ...textStyle,
       }}
       onPointerDown={(event) => {
@@ -106,7 +108,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
       }}
       onDragStart={(event) => event.preventDefault()}
       onDoubleClick={(event) => {
-        if (!isSelectMode || isLocked) return;
+        if (!isSelectMode || isReadOnly || isLocked) return;
         event.stopPropagation();
         onStartEdit(object.id);
       }}

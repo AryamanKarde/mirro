@@ -1,8 +1,5 @@
-import type { BoardRole } from "@mirro/shared";
-
 /**
  * Authenticated principal contract shared across API and realtime services.
- * Full JWT issuance, verification, and session handling will be implemented later.
  */
 export interface AuthUser {
   id: string;
@@ -10,18 +7,26 @@ export interface AuthUser {
   displayName: string;
 }
 
-export interface AuthTokenPayload {
-  sub: string;
-  email: string;
-  iat: number;
-  exp: number;
+export interface AuthenticatedContext {
+  user: AuthUser;
+  sessionId: string;
 }
 
-export interface BoardAccessContext {
-  userId: string;
-  boardId: string;
-  role: BoardRole;
-}
+/**
+ * Discriminated board access principal allowing both authenticated users and
+ * scoped anonymous share-link guests to flow through one authorization contract.
+ */
+export type BoardPrincipal =
+  | {
+      kind: "user";
+      user: AuthUser;
+      sessionId: string;
+    }
+  | {
+      kind: "share_link";
+      shareLinkId: string;
+      boardId: string;
+    };
 
 /**
  * Extracts a Bearer token string from an Authorization header if present.
@@ -39,3 +44,6 @@ export function extractBearerToken(authorizationHeader: string | undefined): str
 
   return token;
 }
+
+export * from "./password.js";
+export * from "./tokens.js";

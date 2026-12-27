@@ -903,3 +903,98 @@ export function computeLockUpdates(
   }
   return updates;
 }
+
+const ROTATION_CARDINAL_ANGLES: readonly number[] = [-90, 0, 90, 180];
+
+/**
+ * Returns true when a board object supports interactive rotation.
+ * Connectors are defined by start/end points and frames contain child coordinates.
+ */
+export function isRotatableObject(object: BoardObject): boolean {
+  return object.type === "sticky_note" || object.type === "shape" || object.type === "text";
+}
+
+/**
+ * Returns a board object's normalized rotation in degrees, or 0 if unrotated/non-rotatable.
+ */
+export function getObjectRotationDegrees(object: BoardObject): number {
+  if (!isRotatableObject(object)) {
+    return 0;
+  }
+  const value = (object as { rotation?: unknown }).rotation;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return 0;
+  }
+  return normalizeRotationDegrees(value);
+}
+
+/**
+ * Wraps any finite angle in degrees into the canonical (-180, 180] range,
+ * cleaning tiny floating-point residuals near zero and avoiding -0.
+ */
+export function normalizeRotationDegrees(deg: number): number {
+  if (!Number.isFinite(deg)) {
+    return 0;
+  }
+  let normalized = ((deg % 360) + 360) % 360;
+  if (normalized > 180) {
+    normalized -= 360;
+  }
+  if (Math.abs(normalized) < 1e-6 || Math.abs(normalized - 360) < 1e-6) {
+    return 0;
+  }
+  if (Math.abs(normalized + 180) < 1e-6) {
+    return 180;
+  }
+  return Math.round(normalized * 100) / 100;
+}
+
+/**
+ * Snaps a rotation angle in degrees either to a fixed step (e.g. 15° with Shift)
+ * or magnetically near cardinal angles (0°, ±90°, 180°) when dragging freely.
+ */
+export function snapRotationDegrees(
+  deg: number,
+  options?: { readonly step?: number; readonly magneticThreshold?: number },
+): number {
+  const normalized = normalizeRotationDegrees(deg);
+  const step = options?.step;
+  if (typeof step === "number" && Number.isFinite(step) && step > 0) {
+    return normalizeRotationDegrees(Math.round(normalized / step) * step);
+  }
+  const magneticThreshold = options?.magneticThreshold ?? 0;
+  if (magneticThreshold > 0) {
+    for (const cardinal of ROTATION_CARDINAL_ANGLES) {
+      if (Math.abs(normalized - cardinal) <= magneticThreshold) {
+        return cardinal;
+      }
+    }
+  }
+  return normalizeRotationDegrees(Math.round(normalized * 10) / 10);
+}
+
+/**
+ * Computes the clockwise angle in degrees from straight up (12 o'clock = 0°)
+ * around `center` toward `pointer`.
+ */
+export function computeRotationAngleDegrees(center: Point, pointer: Point): number {
+  const dx = pointer.x - center.x;
+  const dy = pointer.y - center.y;
+  const rad = Math.atan2(dx, -dy);
+  return normalizeRotationDegrees((rad * 180) / Math.PI);
+}
+
+/**
+ * Rotates a 2D vector clockwise by `rad` radians around the origin.
+ */
+export function rotatePoint(point: Point, rad: number): Point {
+  if (Math.abs(rad) < 1e-9) {
+    return { x: point.x, y: point.y };
+  }
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: point.x * cos - point.y * sin,
+    y: point.x * sin + point.y * cos,
+  };
+}

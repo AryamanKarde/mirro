@@ -9,7 +9,10 @@ import {
   STICKY_NOTE_COLORS,
   TEXT_COLORS,
   getBoardObjectBounds,
+  getObjectRotationDegrees,
   getRectBounds,
+  isRotatableObject,
+  normalizeRotationDegrees,
   worldRectToScreen,
 } from "@mirro/canvas-engine";
 import type {
@@ -38,6 +41,7 @@ import {
   BringForwardIcon,
   BringToFrontIcon,
   ChevronDownIcon,
+  CommentIcon,
   CopyIcon,
   DiamondIcon,
   DistributeHIcon,
@@ -49,9 +53,12 @@ import {
   LineSolidIcon,
   LockIcon,
   RectangleIcon,
+  RotateCcwIcon,
+  RotateCwIcon,
   RoundedRectIcon,
   SendBackwardIcon,
   SendToBackIcon,
+  SparklesIcon,
   TrashIcon,
   UnlockIcon,
 } from "./Icons.js";
@@ -61,6 +68,7 @@ import { TooltipButton } from "./TooltipButton.js";
 export interface ObjectToolbarProps {
   selectedObjects: readonly BoardObject[];
   lockState: SelectionLockState;
+  isReadOnly?: boolean;
   transientStore: BoardTransientStore;
   onUpdate: (id: string, patch: BoardObjectPatch) => void;
   onAlign: (direction: AlignDirection) => void;
@@ -74,6 +82,8 @@ export interface ObjectToolbarProps {
   onToggleLock: () => void;
   onDelete: () => void;
   onStartEdit: (id: string) => void;
+  onClusterWithAi?: () => void;
+  onAddCommentForObject?: (object: BoardObject) => void;
 }
 
 const SHAPE_KINDS: readonly { value: ShapeKind; label: string }[] = [
@@ -117,6 +127,134 @@ function ShapeKindGlyph({ kind }: { kind: ShapeKind }) {
     case "diamond":
       return <DiamondIcon />;
   }
+}
+
+function RotationPopover({
+  value,
+  disabled,
+  placement,
+  onChange,
+}: {
+  value: number;
+  disabled: boolean;
+  placement: "top" | "bottom";
+  onChange: (nextRotation: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(String(Math.round(value * 10) / 10));
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setDraft(String(Math.round(value * 10) / 10));
+  }, [value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [open]);
+
+  const commitDraft = () => {
+    const parsed = Number(draft);
+    if (Number.isFinite(parsed)) {
+      const normalized = normalizeRotationDegrees(parsed);
+      onChange(normalized);
+      setDraft(String(Math.round(normalized * 10) / 10));
+    } else {
+      setDraft(String(Math.round(value * 10) / 10));
+    }
+  };
+
+  const displayAngle = Math.round(value * 10) / 10;
+
+  return (
+    <div ref={wrapRef} className="ctx-menu-wrap">
+      <button
+        type="button"
+        disabled={disabled}
+        className={`ctx-chip-btn rotation-trigger ${open ? "is-active" : ""} ${Math.abs(displayAngle) > 0.01 ? "has-rotation" : ""}`}
+        aria-label={`Rotation: ${displayAngle}°`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title="Rotation angle"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <RotateCwIcon />
+        <span>{displayAngle}°</span>
+      </button>
+
+      {open && (
+        <div
+          className={`dropdown-popover rotation-popover placement-${placement}`}
+          role="dialog"
+          aria-label="Rotation controls"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <div className="rotation-popover-row">
+            <label className="rotation-input-wrap" aria-label="Angle in degrees">
+              <input
+                type="number"
+                className="rotation-input"
+                min={-180}
+                max={180}
+                step={1}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onBlur={commitDraft}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.key === "Enter") {
+                    commitDraft();
+                  }
+                }}
+              />
+              <span className="rotation-unit">°</span>
+            </label>
+            <TooltipButton
+              label="Rotate -90°"
+              placement={placement}
+              className="tool-button-sm"
+              onClick={() => onChange(normalizeRotationDegrees(value - 90))}
+            >
+              <RotateCcwIcon />
+            </TooltipButton>
+            <TooltipButton
+              label="Rotate +90°"
+              placement={placement}
+              className="tool-button-sm"
+              onClick={() => onChange(normalizeRotationDegrees(value + 90))}
+            >
+              <RotateCwIcon />
+            </TooltipButton>
+            <button
+              type="button"
+              className="ctx-chip-btn"
+              disabled={Math.abs(value) < 0.01}
+              onClick={() => onChange(0)}
+              title="Reset rotation to 0°"
+            >
+              0°
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ArrangeMenuButton({
@@ -336,6 +474,7 @@ function ArrowStylePopover({
 function ObjectToolbarComponent({
   selectedObjects,
   lockState,
+  isReadOnly = false,
   transientStore,
   onUpdate,
   onAlign,
@@ -349,6 +488,8 @@ function ObjectToolbarComponent({
   onToggleLock,
   onDelete,
   onStartEdit,
+  onClusterWithAi,
+  onAddCommentForObject,
 }: ObjectToolbarProps) {
   const subscribeViewport = useCallback(
     (listener: () => void) => transientStore.subscribeViewport(listener),
@@ -435,6 +576,7 @@ function ObjectToolbarComponent({
   const allLocked = lockState === "all";
   const singleLocked = Boolean(object?.locked);
   const canDistribute = selectedObjects.length >= 3 && !allLocked;
+  const stickyCount = selectedObjects.filter((obj) => obj.type === "sticky_note").length;
 
   // Compute clamped floating screen position around selection bounds using measured width.
   const screenRect = worldRectToScreen(selectionBounds, viewport);
@@ -473,6 +615,49 @@ function ObjectToolbarComponent({
     }
   }
 
+  if (isReadOnly) {
+    return (
+      <div
+        ref={toolbarRef}
+        className={`hud-panel hud-context-bar ${isInteracting ? "is-hidden-interacting" : ""}`}
+        style={{
+          left: clampedLeft,
+          top,
+          maxWidth: maxToolbarWidth,
+        }}
+        role="toolbar"
+        aria-label={isMulti ? "Selected objects actions (read-only)" : "Selected object actions (read-only)"}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <span className="selection-count-badge">
+          {isMulti ? `${selectedObjects.length} selected · Read-only` : "Read-only"}
+        </span>
+        <span className="toolbar-divider" aria-hidden="true" />
+        <div className="style-group is-tight" role="group" aria-label="Object actions">
+          {object && onAddCommentForObject && (
+            <TooltipButton
+              label="Add comment"
+              placement={popoverPlacement}
+              className="tool-button-sm"
+              onClick={() => onAddCommentForObject(object)}
+            >
+              <CommentIcon />
+            </TooltipButton>
+          )}
+          <TooltipButton
+            label="Copy"
+            shortcut={["Ctrl", "C"]}
+            placement={popoverPlacement}
+            className="tool-button-sm"
+            onClick={onCopy}
+          >
+            <CopyIcon />
+          </TooltipButton>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={toolbarRef}
@@ -489,6 +674,16 @@ function ObjectToolbarComponent({
       {isMulti && (
         <>
           <span className="selection-count-badge">{selectedObjects.length} selected</span>
+          {onClusterWithAi && stickyCount >= 2 && (
+            <TooltipButton
+              label="Cluster sticky notes with AI"
+              placement={popoverPlacement}
+              className="tool-button-sm ai-context-btn"
+              onClick={onClusterWithAi}
+            >
+              <SparklesIcon />
+            </TooltipButton>
+          )}
           <span className="toolbar-divider" aria-hidden="true" />
 
           <div className="style-group is-tight" role="group" aria-label="Align objects">
@@ -880,7 +1075,29 @@ function ObjectToolbarComponent({
         </>
       )}
 
+      {object && isRotatableObject(object) && (
+        <>
+          <RotationPopover
+            value={getObjectRotationDegrees(object)}
+            disabled={singleLocked}
+            placement={popoverPlacement}
+            onChange={(rotation) => onUpdate(object.id, { rotation })}
+          />
+          <span className="toolbar-divider" aria-hidden="true" />
+        </>
+      )}
+
       <div className="style-group is-tight" role="group" aria-label="Object actions">
+        {object && onAddCommentForObject && (
+          <TooltipButton
+            label="Add comment"
+            placement={popoverPlacement}
+            className="tool-button-sm"
+            onClick={() => onAddCommentForObject(object)}
+          >
+            <CommentIcon />
+          </TooltipButton>
+        )}
         <ArrangeMenuButton
           disabled={allLocked}
           placement={popoverPlacement}

@@ -68,6 +68,7 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
   const { object } = data;
   const {
     isSelectMode,
+    isReadOnly,
     onObjectPointerDown,
     onObjectContextMenu,
     onStartEdit,
@@ -110,7 +111,7 @@ function StickyNoteNodeComponent({ data }: NodeProps<Node<StickyNoteNodeData, "s
       }}
       onDragStart={(event) => event.preventDefault()}
       onDoubleClick={(event) => {
-        if (!isSelectMode || isLocked) return;
+        if (!isSelectMode || isReadOnly || isLocked) return;
         event.stopPropagation();
         onStartEdit(object.id);
       }}

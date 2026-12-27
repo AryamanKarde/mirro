@@ -32,7 +32,7 @@ Use the following technologies consistently:
 | Language            | TypeScript                    |
 | Frontend            | React + Vite                  |
 | Backend API         | Node.js + Express             |
-| Realtime            | Yjs + WebSockets / Hocuspocus |
+| Realtime            | Yjs + y-protocols + ws        |
 | Database            | PostgreSQL                    |
 | ORM                 | Prisma                        |
 | Authentication      | JWT                           |
@@ -54,8 +54,8 @@ The repository follows a modular monorepo architecture.
 ### Applications
 
 - `apps/web`: Frontend, canvas UI, user interactions, and collaboration client.
-- `apps/api`: REST APIs, authentication, workspaces, boards, and business authorization.
-- `apps/realtime`: WebSocket connections, Yjs synchronization, and presence.
+- `apps/api`: REST APIs, authentication, workspaces, boards, business authorization, and single-port HTTP/WebSocket server lifecycle (`/api`, `/health`, `/ws`).
+- `apps/realtime`: Importable Yjs WebSocket collaboration module (`ws` + `y-protocols`, no standalone HTTP listener or `listen()` call), presence/awareness, and optional Redis pub/sub coordination.
 - `apps/ai-worker`: Asynchronous AI processing and background jobs.
 
 Each application must remain independently runnable and deployable.

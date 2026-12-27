@@ -9,51 +9,642 @@ datasource db {
   provider = "postgresql"
 }
 
-enum BoardRole {
-  OWNER
-  EDITOR
-  COMMENTER
-  VIEWER
+enum RoleScope {
+  WORKSPACE
+  BOARD
+}
+
+enum BoardAccessMode {
+  INHERIT
+  RESTRICTED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum InvitationTargetType {
+  WORKSPACE
+  BOARD
+}
+
+enum NotificationType {
+  INVITATION_RECEIVED
+  INVITATION_ACCEPTED
+  COMMENT_MENTION
+  COMMENT_REPLY
+  BOARD_SHARING_CHANGED
+  BOARD_ACCESS_GRANTED
+  BOARD_ACCESS_REVOKED
+  ROLE_CHANGED
+}
+
+enum ActivityEventType {
+  WORKSPACE_CREATED
+  WORKSPACE_UPDATED
+  WORKSPACE_MEMBER_ADDED
+  WORKSPACE_MEMBER_ROLES_CHANGED
+  WORKSPACE_MEMBER_REMOVED
+  WORKSPACE_OWNERSHIP_TRANSFERRED
+  BOARD_CREATED
+  BOARD_UPDATED
+  BOARD_ACCESS_MODE_CHANGED
+  BOARD_GRANT_CREATED
+  BOARD_GRANT_ROLES_CHANGED
+  BOARD_GRANT_REVOKED
+  BOARD_ARCHIVED
+  BOARD_RESTORED
+  BOARD_MOVED
+  BOARD_DELETED
+  BOARD_VERSION_RESTORED
+  INVITATION_CREATED
+  INVITATION_ACCEPTED
+  INVITATION_REVOKED
+  SHARE_LINK_CREATED
+  SHARE_LINK_REVOKED
+  COMMENT_CREATED
+  COMMENT_REPLIED
+  COMMENT_UPDATED
+  COMMENT_DELETED
+  COMMENT_RESOLVED
+  COMMENT_REOPENED
+  AI_JOB_CREATED
+  AI_JOB_CANCELLED
+  AI_JOB_APPLIED
+  AI_JOB_REJECTED
+}
+
+enum AiJobType {
+  SUMMARIZE_BOARD
+  EXTRACT_ACTION_ITEMS
+  CLUSTER_NOTES
+  GENERATE_DIAGRAM
+  DESIGN_CRITIQUE
+  DETECT_THEMES
+  BRAINSTORM_SUGGESTIONS
+}
+
+enum AiJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum AiJobDecision {
+  NONE
+  PENDING_REVIEW
+  APPLIED
+  REJECTED
 }
 
 model User {
-  id           String        @id @default(cuid())
-  email        String        @unique
+  id           String   @id @default(cuid())
+  email        String   @unique
   displayName  String
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
-  boardMembers BoardMember[]
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions                UserSession[]
+  workspaceMemberships    WorkspaceMembership[]
+  boardAccessGrants       BoardAccessGrant[]
+  createdWorkspaces       Workspace[]               @relation("WorkspaceCreatedBy")
+  createdBoards           Board[]                   @relation("BoardCreatedBy")
+  sentWorkspaceInvites    WorkspaceMembership[]     @relation("WorkspaceMembershipInvitedBy")
+  grantedBoardAccess      BoardAccessGrant[]        @relation("BoardAccessGrantGrantedBy")
+  assignedWorkspaceRoles  WorkspaceMembershipRole[] @relation("WorkspaceMembershipRoleAssignedBy")
+  assignedBoardGrantRoles BoardAccessGrantRole[]    @relation("BoardAccessGrantRoleAssignedBy")
+  sentInvitations              Invitation[]              @relation("InvitationInvitedBy")
+  createdShareLinks            ShareLink[]               @relation("ShareLinkCreatedBy")
+  updatedBoardDocuments         BoardDocument[]           @relation("BoardDocumentUpdatedBy")
+  createdBoardDocumentUpdates   BoardDocumentUpdate[]     @relation("BoardDocumentUpdateCreatedBy")
+  createdBoardDocumentSnapshots BoardDocumentSnapshot[]   @relation("BoardDocumentSnapshotCreatedBy")
+  wsTickets                     WebSocketTicket[]
+  authoredComments              Comment[]                 @relation("CommentAuthor")
+  resolvedComments              Comment[]                 @relation("CommentResolvedBy")
+  commentMentions               CommentMention[]          @relation("CommentMentionUser")
+  notifications                 Notification[]            @relation("NotificationRecipient")
+  triggeredNotifications        Notification[]            @relation("NotificationActor")
+  activityEventsAsActor         ActivityEvent[]           @relation("ActivityEventActor")
+  activityEventsAsTarget        ActivityEvent[]           @relation("ActivityEventTargetUser")
+  requestedAiJobs               AiJob[]                   @relation("AiJobRequestedBy")
+  appliedAiJobs                 AiJob[]                   @relation("AiJobAppliedBy")
+  rejectedAiJobs                AiJob[]                   @relation("AiJobRejectedBy")
+  cancelledAiJobs               AiJob[]                   @relation("AiJobCancelledBy")
+  boardStates                   UserBoardState[]
+
+  @@map("users")
+}
+
+model UserSession {
+  id                  String    @id @default(cuid())
+  userId              String
+  familyId            String
+  tokenHash           String    @unique
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  lastUsedAt          DateTime?
+  replacedBySessionId String?   @unique
+  userAgent           String?
+  ipAddress           String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replacedBy UserSession?      @relation("SessionRotation", fields: [replacedBySessionId], references: [id], onDelete: SetNull)
+  replaces   UserSession?      @relation("SessionRotation")
+  wsTickets  WebSocketTicket[]
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("user_sessions")
 }
 
 model Workspace {
-  id        String   @id @default(cuid())
-  name      String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  boards    Board[]
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  createdById String?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  createdBy   User?                 @relation("WorkspaceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  memberships WorkspaceMembership[]
+  boards         Board[]
+  invitations    Invitation[]
+  notifications  Notification[]
+  activityEvents ActivityEvent[]
+
+  @@index([deletedAt])
+  @@map("workspaces")
+}
+
+model WorkspaceMembership {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  invitedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace                 @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  invitedBy User?                     @relation("WorkspaceMembershipInvitedBy", fields: [invitedById], references: [id], onDelete: SetNull)
+  roles     WorkspaceMembershipRole[]
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_memberships")
 }
 
 model Board {
-  id          String        @id @default(cuid())
+  id          String          @id @default(cuid())
   workspaceId String
   title       String
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  members     BoardMember[]
+  description String?
+  accessMode  BoardAccessMode @default(INHERIT)
+  createdById String?
+  archivedAt  DateTime?
+  deletedAt   DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
 
-  @@index([workspaceId])
+  workspace         Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy         User?                   @relation("BoardCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  accessGrants      BoardAccessGrant[]
+  invitations       Invitation[]
+  shareLinks        ShareLink[]
+  document          BoardDocument?
+  documentUpdates   BoardDocumentUpdate[]
+  documentSnapshots BoardDocumentSnapshot[]
+  wsTickets         WebSocketTicket[]
+  comments          Comment[]
+  notifications     Notification[]
+  activityEvents    ActivityEvent[]
+  aiJobs            AiJob[]
+  userBoardStates   UserBoardState[]
+
+  @@index([workspaceId, deletedAt, archivedAt])
+  @@index([workspaceId, deletedAt, archivedAt, updatedAt])
+  @@index([deletedAt, archivedAt, updatedAt])
+  @@index([workspaceId, accessMode])
+  @@map("boards")
 }
 
-model BoardMember {
-  id        String    @id @default(cuid())
-  boardId   String
-  userId    String
-  role      BoardRole @default(VIEWER)
-  createdAt DateTime  @default(now())
-  board     Board     @relation(fields: [boardId], references: [id], onDelete: Cascade)
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+/// Per-user board organization state (favorites & recent visits).
+/// Strictly separated from collaborative Yjs board state.
+model UserBoardState {
+  id           String    @id @default(cuid())
+  userId       String
+  boardId      String
+  favoritedAt  DateTime?
+  lastOpenedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  board Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, boardId])
+  @@index([userId, favoritedAt])
+  @@index([userId, lastOpenedAt])
+  @@index([boardId])
+  @@map("user_board_states")
+}
+
+/// Authoritative collaborative document state stored as opaque Yjs binary bytes.
+/// Intentionally keeps board objects out of relational tables so Yjs remains
+/// the single source of truth.
+model BoardDocument {
+  id               String    @id @default(cuid())
+  boardId          String    @unique
+  version          Int       @default(1)
+  compactedVersion Int       @default(0)
+  schemaVersion    Int       @default(1)
+  snapshot         Bytes
+  stateVector      Bytes?
+  lastCompactedAt  DateTime?
+  updatedById      String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  board     Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  updatedBy User? @relation("BoardDocumentUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("board_documents")
+}
+
+/// Short-lived, single-use WebSocket connection tickets (SHA-256 hash stored only).
+/// Consumed atomically during HTTP Upgrade to avoid exposing JWTs in WebSocket URLs.
+/// Bound strictly to either `(userId, sessionId)` OR `shareLinkId` (DB CHECK enforced).
+model WebSocketTicket {
+  id          String    @id @default(cuid())
+  tokenHash   String    @unique
+  userId      String?
+  sessionId   String?
+  shareLinkId String?
+  boardId     String
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  user      User?        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session   UserSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  shareLink ShareLink?   @relation(fields: [shareLinkId], references: [id], onDelete: Cascade)
+  board     Board        @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@index([boardId, expiresAt])
+  @@index([userId, expiresAt])
+  @@index([shareLinkId, expiresAt])
+  @@index([expiresAt])
+  @@map("ws_tickets")
+}
+
+/// Append-only incremental binary CRDT updates applied after the latest snapshot.
+model BoardDocumentUpdate {
+  id          String   @id @default(cuid())
+  boardId     String
+  version     Int
+  update      Bytes
+  origin      String   @default("api")
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  board     Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("BoardDocumentUpdateCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([boardId, version])
+  @@index([boardId, createdAt])
+  @@map("board_document_updates")
+}
+
+/// Immutable historical document snapshots for version history and restoration.
+model BoardDocumentSnapshot {
+  id            String   @id @default(cuid())
+  boardId       String
+  version       Int
+  schemaVersion Int      @default(1)
+  label         String?
+  snapshot      Bytes
+  createdById   String?
+  createdAt     DateTime @default(now())
+
+  board     Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("BoardDocumentSnapshotCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([boardId, version])
+  @@index([boardId, createdAt])
+  @@map("board_document_snapshots")
+}
+
+model BoardAccessGrant {
+  id          String   @id @default(cuid())
+  boardId     String
+  userId      String
+  grantedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  board     Board                  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  user      User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grantedBy User?                  @relation("BoardAccessGrantGrantedBy", fields: [grantedById], references: [id], onDelete: SetNull)
+  roles     BoardAccessGrantRole[]
 
   @@unique([boardId, userId])
   @@index([userId])
+  @@map("board_access_grants")
+}
+
+model Role {
+  id          String    @id @default(cuid())
+  scope       RoleScope
+  code        String
+  name        String
+  description String    @default("")
+  isSystem    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  rolePermissions          RolePermission[]
+  workspaceMembershipRoles WorkspaceMembershipRole[]
+  boardAccessGrantRoles    BoardAccessGrantRole[]
+  invitations              Invitation[]
+  shareLinks               ShareLink[]
+
+  @@unique([scope, code])
+  @@unique([id, scope])
+  @@map("roles")
+}
+
+model Permission {
+  id          String    @id @default(cuid())
+  code        String    @unique
+  scope       RoleScope
+  description String    @default("")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  rolePermissions RolePermission[]
+
+  @@index([scope])
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String   @id @default(cuid())
+  roleId       String
+  permissionId String
+  createdAt    DateTime @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model WorkspaceMembershipRole {
+  id                    String    @id @default(cuid())
+  workspaceMembershipId String
+  roleId                String
+  roleScope             RoleScope @default(WORKSPACE)
+  assignedById          String?
+  createdAt             DateTime  @default(now())
+
+  workspaceMembership WorkspaceMembership @relation(fields: [workspaceMembershipId], references: [id], onDelete: Cascade)
+  role                Role                @relation(fields: [roleId, roleScope], references: [id, scope], onDelete: Restrict)
+  assignedBy          User?               @relation("WorkspaceMembershipRoleAssignedBy", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@unique([workspaceMembershipId, roleId])
+  @@index([roleId])
+  @@map("workspace_membership_roles")
+}
+
+model BoardAccessGrantRole {
+  id                 String    @id @default(cuid())
+  boardAccessGrantId String
+  roleId             String
+  roleScope          RoleScope @default(BOARD)
+  assignedById       String?
+  createdAt          DateTime  @default(now())
+
+  boardAccessGrant BoardAccessGrant @relation(fields: [boardAccessGrantId], references: [id], onDelete: Cascade)
+  role             Role             @relation(fields: [roleId, roleScope], references: [id, scope], onDelete: Restrict)
+  assignedBy       User?            @relation("BoardAccessGrantRoleAssignedBy", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@unique([boardAccessGrantId, roleId])
+  @@index([roleId])
+  @@map("board_access_grant_roles")
+}
+
+model Invitation {
+  id          String               @id @default(cuid())
+  targetType  InvitationTargetType
+  workspaceId String?
+  boardId     String?
+  email       String
+  roleId      String
+  roleScope   RoleScope
+  tokenHash   String               @unique
+  status      InvitationStatus     @default(PENDING)
+  invitedById String?
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  workspace     Workspace?     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  board         Board?         @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  role          Role           @relation(fields: [roleId, roleScope], references: [id, scope], onDelete: Restrict)
+  invitedBy     User?          @relation("InvitationInvitedBy", fields: [invitedById], references: [id], onDelete: SetNull)
+  notifications Notification[]
+
+  @@index([workspaceId, email, status])
+  @@index([boardId, email, status])
+  @@index([expiresAt])
+  @@map("invitations")
+}
+
+model ShareLink {
+  id          String    @id @default(cuid())
+  boardId     String
+  roleId      String
+  roleScope   RoleScope @default(BOARD)
+  tokenHash   String    @unique
+  createdById String?
+  expiresAt   DateTime?
+  maxUses     Int?
+  useCount    Int       @default(0)
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  board     Board             @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  role      Role              @relation(fields: [roleId, roleScope], references: [id, scope], onDelete: Restrict)
+  createdBy User?             @relation("ShareLinkCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  wsTickets WebSocketTicket[]
+
+  @@index([boardId, revokedAt])
+  @@index([expiresAt])
+  @@map("share_links")
+}
+
+/// Relational comments strictly separate from the Yjs collaborative board object doc.
+model Comment {
+  id           String    @id @default(cuid())
+  boardId      String
+  parentId     String?
+  authorId     String?
+  content      String    @db.Text
+  objectId     String?
+  positionX    Float?
+  positionY    Float?
+  resolvedAt   DateTime?
+  resolvedById String?
+  editedAt     DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  board         Board            @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  parent        Comment?         @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies       Comment[]        @relation("CommentReplies")
+  author        User?            @relation("CommentAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  resolvedBy    User?            @relation("CommentResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+  mentions      CommentMention[]
+  notifications Notification[]
+
+  @@index([boardId, parentId, createdAt])
+  @@index([boardId, objectId])
+  @@index([boardId, resolvedAt])
+  @@map("comments")
+}
+
+model CommentMention {
+  id              String   @id @default(cuid())
+  commentId       String
+  mentionedUserId String
+  createdAt       DateTime @default(now())
+
+  comment       Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  mentionedUser User    @relation("CommentMentionUser", fields: [mentionedUserId], references: [id], onDelete: Cascade)
+
+  @@unique([commentId, mentionedUserId])
+  @@index([mentionedUserId])
+  @@map("comment_mentions")
+}
+
+/// Persistent user notifications, strictly separate from transient WebSocket presence.
+model Notification {
+  id           String           @id @default(cuid())
+  userId       String
+  actorId      String?
+  type         NotificationType
+  workspaceId  String?
+  boardId      String?
+  commentId    String?
+  invitationId String?
+  title        String
+  body         String
+  metadata     Json?
+  readAt       DateTime?
+  createdAt    DateTime         @default(now())
+
+  user       User        @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  actor      User?       @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  workspace  Workspace?  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  board      Board?      @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  comment    Comment?    @relation(fields: [commentId], references: [id], onDelete: SetNull)
+  invitation Invitation? @relation(fields: [invitationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+/// Persistent workspace/board activity history, separate from transient presence.
+model ActivityEvent {
+  id           String            @id @default(cuid())
+  workspaceId  String
+  boardId      String?
+  actorId      String?
+  targetUserId String?
+  type         ActivityEventType
+  entityType   String?
+  entityId     String?
+  metadata     Json?
+  createdAt    DateTime          @default(now())
+
+  workspace  Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  board      Board?    @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  actor      User?     @relation("ActivityEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  targetUser User?     @relation("ActivityEventTargetUser", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([boardId, createdAt])
+  @@index([actorId, createdAt])
+  @@map("activity_events")
+}
+
+/// Persistent asynchronous AI job records and validated proposal outputs.
+/// Raw AI output never mutates board_documents directly; approved results are
+/// applied atomically via packages/crdt after live permission & version checks.
+model AiJob {
+  id                  String        @id @default(cuid())
+  boardId             String
+  requestedById       String?
+  type                AiJobType
+  status              AiJobStatus   @default(QUEUED)
+  decision            AiJobDecision @default(NONE)
+  idempotencyKey      String?
+  applyIdempotencyKey String?
+  prompt              String?       @db.Text
+  selectedObjectIds   String[]      @default([])
+  baseBoardVersion    Int
+  baseStateVector     Bytes?
+  progressMessage     String?
+  bullmqJobId         String?
+  attempts            Int           @default(0)
+  maxAttempts         Int           @default(3)
+  result              Json?
+  proposedOperations  Json?
+  model               String?
+  promptTokens        Int?
+  completionTokens    Int?
+  totalTokens         Int?
+  errorCode           String?
+  errorMessage        String?
+  appliedVersion      Int?
+  appliedObjectIds    String[]      @default([])
+  appliedAt           DateTime?
+  appliedById         String?
+  rejectedAt          DateTime?
+  rejectedById        String?
+  rejectionReason     String?
+  cancelledAt         DateTime?
+  cancelledById       String?
+  startedAt           DateTime?
+  completedAt         DateTime?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  board       Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  requestedBy User? @relation("AiJobRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  appliedBy   User? @relation("AiJobAppliedBy", fields: [appliedById], references: [id], onDelete: SetNull)
+  rejectedBy  User? @relation("AiJobRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
+  cancelledBy User? @relation("AiJobCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+
+  @@unique([boardId, requestedById, idempotencyKey])
+  @@index([boardId, createdAt])
+  @@index([boardId, status])
+  @@index([requestedById, status])
+  @@map("ai_jobs")
 }

@@ -1,6 +1,7 @@
 import {
   DUPLICATE_OFFSET,
   buildObjectsByIdMap,
+  buildTemplateObjects,
   cloneObjectsForPaste,
   computeAlignUpdates,
   computeBringForwardUpdates,
@@ -13,9 +14,7 @@ import {
   computeResizeObjectUpdates,
   computeSendBackwardUpdates,
   computeSendToBackUpdates,
-  createBoardHistory,
   createBoardObjectForTool,
-  createInMemoryBoardStore,
   filterExistingIds,
   getBoardObjectBounds,
   getDeletableObjectIds,
@@ -36,6 +35,15 @@ import type {
   Point,
   Rect,
 } from "@mirro/canvas-engine";
+import { createYjsBoardHistory, createYjsBoardStore } from "@mirro/crdt";
+import type { YjsBoardStore } from "@mirro/crdt";
+import type {
+  AiJobType,
+  BoardTemplateId,
+  BoardTemplateSummary,
+  CommentSummary,
+  NotificationSummary,
+} from "@mirro/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   BoardViewportHandle,
@@ -46,23 +54,40 @@ import type {
 import type { BoardClipboardState } from "./canvas/interaction-state.js";
 import { cloneForClipboard, getPasteOffset } from "./canvas/interaction-state.js";
 import type { ShortcutAction } from "./canvas/interactions.js";
-import { cycleGridMode, getNudgeDelta } from "./canvas/interactions.js";
+import { cycleGridMode, getNudgeDelta, isCreationTool } from "./canvas/interactions.js";
 import { ReactFlowBoard } from "./canvas/react-flow/ReactFlowBoard.js";
+import { CommentPinsOverlay } from "./canvas/react-flow/CommentPinsOverlay.js";
 import { SAMPLE_BOARD_OBJECTS } from "./canvas/sample-board.js";
 import { createBoardTransientStore } from "./canvas/transient-store.js";
 import { useBoardKeyboardShortcuts } from "./canvas/useBoardKeyboardShortcuts.js";
+import { AiPanel } from "./components/AiPanel.js";
+import { AcceptInviteDialog } from "./components/AcceptInviteDialog.js";
 import { CanvasToolbar } from "./components/CanvasToolbar.js";
+import { CommentsPanel, type CommentDraftAnchor } from "./components/CommentsPanel.js";
 import { ContextMenu } from "./components/ContextMenu.js";
 import type { ContextMenuState } from "./components/ContextMenu.js";
 import { EmptyBoardState } from "./components/EmptyBoardState.js";
+import { ExportModal } from "./components/ExportModal.js";
+import { HistoryPanel } from "./components/HistoryPanel.js";
 import { KeyboardShortcutsModal } from "./components/KeyboardShortcutsModal.js";
 import { MiniMapNavigator } from "./components/MiniMapNavigator.js";
+import { NotificationsPanel } from "./components/NotificationsPanel.js";
 import { ObjectToolbar } from "./components/ObjectToolbar.js";
+import { OfflineBanner } from "./components/OfflineBanner.js";
+import { ServerBoardsModal, type ServerBoardsTab } from "./components/ServerBoardsModal.js";
+import { ShareBoardModal } from "./components/ShareBoardModal.js";
+import { TemplatePickerModal } from "./components/TemplatePickerModal.js";
 import { ToastNotice } from "./components/ToastNotice.js";
 import type { ToastMessage, ToastTone } from "./components/ToastNotice.js";
 import { TopToolbar } from "./components/TopToolbar.js";
 import { ZoomControls } from "./components/ZoomControls.js";
-import { downloadBoardJson, readBoardJsonFile } from "./persistence/board-io.js";
+import { createMirroApiClient } from "./api/mirro-api-client.js";
+import { useAiJobs } from "./ai/useAiJobs.js";
+import { useBoardCollaboration } from "./collaboration/useBoardCollaboration.js";
+import { useNetworkStatus } from "./collaboration/useNetworkStatus.js";
+import { useBoardComments } from "./comments/useBoardComments.js";
+import { useNotifications } from "./notifications/useNotifications.js";
+import { readBoardJsonFile } from "./persistence/board-io.js";
 import { createLocalBoardRepository } from "./persistence/local-board-repository.js";
 import { useBoardPersistence } from "./persistence/useBoardPersistence.js";
 import type { PersistenceStatus } from "./persistence/useBoardPersistence.js";
@@ -70,7 +95,29 @@ import type { PersistenceStatus } from "./persistence/useBoardPersistence.js";
 const DEFAULT_BOARD_ID = "mirro-foundation-board";
 const DEFAULT_BOARD_TITLE = "Untitled board";
 const TOAST_AUTO_DISMISS_MS = 4000;
+const DEFAULT_API_CLIENT = createMirroApiClient();
 const DEFAULT_BOARD_REPOSITORY = createLocalBoardRepository();
+
+function readActiveServerBoardIdFromUrl(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const param = new URLSearchParams(window.location.search).get("board")?.trim();
+  return param ? param : null;
+}
+
+function writeActiveServerBoardIdToUrl(boardId: string | null): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const url = new URL(window.location.href);
+  if (boardId) {
+    url.searchParams.set("board", boardId);
+  } else {
+    url.searchParams.delete("board");
+  }
+  window.history.replaceState(null, "", url.toString());
+}
 
 const COALESCEABLE_STYLE_KEYS = new Set([
   "backgroundColor",
@@ -81,6 +128,7 @@ const COALESCEABLE_STYLE_KEYS = new Set([
   "color",
   "strokeWidth",
   "fontSize",
+  "rotation",
 ]);
 
 function getInitialMiniMapOpen(): boolean {
@@ -101,6 +149,9 @@ function getPatchHistoryMeta(patch: BoardObjectPatch): {
   if (keys.length === 1 && keys[0] === "text") {
     return { label: "Edit text" };
   }
+  if (keys.length === 1 && keys[0] === "rotation") {
+    return { label: "Rotate object", coalesceKey: "rotation" };
+  }
   if (keys.length > 0 && keys.every((key) => COALESCEABLE_STYLE_KEYS.has(key))) {
     return { label: "Update style", coalesceKey: `style:${[...keys].sort().join(",")}` };
   }
@@ -109,7 +160,7 @@ function getPatchHistoryMeta(patch: BoardObjectPatch): {
 
 interface InitialBoardBootstrap {
   repository: ReturnType<typeof createLocalBoardRepository>;
-  store: ReturnType<typeof createInMemoryBoardStore>;
+  store: YjsBoardStore;
   initialStatus: PersistenceStatus;
   initialError: string | null;
   initialToast: ToastMessage | null;
@@ -124,7 +175,7 @@ function createInitialBoardBootstrap(
   if (loadResult.status === "found") {
     return {
       repository,
-      store: createInMemoryBoardStore({
+      store: createYjsBoardStore({
         meta: {
           ...loadResult.board.meta,
           id: DEFAULT_BOARD_ID,
@@ -146,7 +197,7 @@ function createInitialBoardBootstrap(
   if (loadResult.status === "corrupted") {
     return {
       repository,
-      store: createInMemoryBoardStore({
+      store: createYjsBoardStore({
         meta: {
           id: DEFAULT_BOARD_ID,
           title: DEFAULT_BOARD_TITLE,
@@ -166,7 +217,7 @@ function createInitialBoardBootstrap(
   if (loadResult.status === "error") {
     return {
       repository,
-      store: createInMemoryBoardStore({
+      store: createYjsBoardStore({
         meta: {
           id: DEFAULT_BOARD_ID,
           title: DEFAULT_BOARD_TITLE,
@@ -181,7 +232,7 @@ function createInitialBoardBootstrap(
 
   return {
     repository,
-    store: createInMemoryBoardStore({
+    store: createYjsBoardStore({
       meta: {
         id: DEFAULT_BOARD_ID,
         title: DEFAULT_BOARD_TITLE,
@@ -194,14 +245,173 @@ function createInitialBoardBootstrap(
   };
 }
 
+function consumeUrlToken(paramName: "share" | "invite"): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const url = new URL(window.location.href);
+  const raw = url.searchParams.get(paramName)?.trim();
+  if (!raw) {
+    return null;
+  }
+  url.searchParams.delete(paramName);
+  window.history.replaceState(null, "", url.toString());
+  return raw;
+}
+
+interface PendingCommentNavigation {
+  readonly boardId: string;
+  readonly threadId: string;
+}
+
 export function App() {
-  const [bootstrap] = useState<InitialBoardBootstrap>(() =>
-    createInitialBoardBootstrap(DEFAULT_BOARD_REPOSITORY),
+  const [activeServerBoardId, setActiveServerBoardId] = useState<string | null>(() =>
+    readActiveServerBoardIdFromUrl(),
   );
-  const repository = DEFAULT_BOARD_REPOSITORY;
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() =>
+    consumeUrlToken("invite"),
+  );
+  const [pendingCommentNav, setPendingCommentNav] = useState<PendingCommentNavigation | null>(null);
+  const [initialShareToken] = useState<string | null>(() => consumeUrlToken("share"));
+  const [shareBootstrapError, setShareBootstrapError] = useState<string | null>(null);
+  const [resolvingShare, setResolvingShare] = useState<boolean>(() => Boolean(initialShareToken));
+
+  const handleOpenBoardMode = useCallback((nextServerBoardId: string | null) => {
+    writeActiveServerBoardIdToUrl(nextServerBoardId);
+    setActiveServerBoardId(nextServerBoardId);
+  }, []);
+
+  useEffect(() => {
+    if (!initialShareToken) {
+      return;
+    }
+
+    let cancelled = false;
+    void DEFAULT_API_CLIENT.resolveShareLink(initialShareToken).then(
+      (resolved) => {
+        if (cancelled) return;
+        DEFAULT_API_CLIENT.setShareToken(resolved.board.id, resolved.accessToken);
+        writeActiveServerBoardIdToUrl(resolved.board.id);
+        setActiveServerBoardId(resolved.board.id);
+        setResolvingShare(false);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        setShareBootstrapError(
+          err instanceof Error
+            ? err.message
+            : "This share link is invalid, expired, revoked, or restricted.",
+        );
+        setResolvingShare(false);
+      },
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialShareToken]);
+
+  if (resolvingShare) {
+    return (
+      <main className="whiteboard-shell">
+        <div className="empty-board-layer" role="status" aria-live="polite">
+          <div className="empty-board-card">
+            <h2 className="empty-board-title">Opening shared board…</h2>
+            <p className="empty-board-subtitle">Validating share link access.</p>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <BoardSessionView
+      key={activeServerBoardId ?? "local"}
+      activeServerBoardId={activeServerBoardId}
+      onOpenBoardMode={handleOpenBoardMode}
+      pendingInviteToken={pendingInviteToken}
+      onClearPendingInviteToken={() => setPendingInviteToken(null)}
+      pendingCommentNav={pendingCommentNav}
+      onSetPendingCommentNav={setPendingCommentNav}
+      shareBootstrapError={shareBootstrapError}
+      onClearShareBootstrapError={() => setShareBootstrapError(null)}
+    />
+  );
+}
+
+interface BoardSessionViewProps {
+  activeServerBoardId: string | null;
+  onOpenBoardMode: (nextServerBoardId: string | null) => void;
+  pendingInviteToken: string | null;
+  onClearPendingInviteToken: () => void;
+  pendingCommentNav: PendingCommentNavigation | null;
+  onSetPendingCommentNav: (nav: PendingCommentNavigation | null) => void;
+  shareBootstrapError: string | null;
+  onClearShareBootstrapError: () => void;
+}
+
+function BoardSessionView({
+  activeServerBoardId,
+  onOpenBoardMode,
+  pendingInviteToken,
+  onClearPendingInviteToken,
+  pendingCommentNav,
+  onSetPendingCommentNav,
+  shareBootstrapError,
+  onClearShareBootstrapError,
+}: BoardSessionViewProps) {
+  const isGuestShare = Boolean(
+    activeServerBoardId && DEFAULT_API_CLIENT.hasShareTokenForBoard(activeServerBoardId),
+  );
+  const [isServerBoardsOpen, setIsServerBoardsOpen] = useState(
+    () => Boolean(pendingInviteToken && !DEFAULT_API_CLIENT.hasAuth()),
+  );
+  const [serverBoardsInitialTab, setServerBoardsInitialTab] = useState<ServerBoardsTab | null>(null);
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
+  const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isCommentsOpen, setIsCommentsOpen] = useState(false);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [activeCommentThreadId, setActiveCommentThreadId] = useState<string | null>(null);
+  const [pendingCommentAnchor, setPendingCommentAnchor] = useState<CommentDraftAnchor | null>(null);
+  const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
+  const [preferredAiJobType, setPreferredAiJobType] = useState<AiJobType | null>(null);
+  const [boardCapabilities, setBoardCapabilities] = useState<{
+    canGenerateAi: boolean;
+    canApplyAi: boolean;
+    canExport: boolean;
+    canRestoreVersion: boolean;
+  }>({
+    canGenerateAi: false,
+    canApplyAi: false,
+    canExport: true,
+    canRestoreVersion: false,
+  });
+  const [serverBoardHydrated, setServerBoardHydrated] = useState<boolean>(
+    () => activeServerBoardId === null,
+  );
+
+  const [bootstrap] = useState<InitialBoardBootstrap>(() =>
+    activeServerBoardId
+      ? {
+          repository: DEFAULT_BOARD_REPOSITORY,
+          store: createYjsBoardStore({
+            meta: {
+              id: activeServerBoardId,
+            },
+            initialObjects: [],
+          }),
+          initialStatus: "loading",
+          initialError: null,
+          initialToast: null,
+        }
+      : createInitialBoardBootstrap(DEFAULT_BOARD_REPOSITORY),
+  );
+  const activeRepository = DEFAULT_BOARD_REPOSITORY;
   const baseStore = bootstrap.store;
 
-  const history = useMemo(() => createBoardHistory(baseStore, { maxEntries: 100 }), [baseStore]);
+  const history = useMemo(() => createYjsBoardHistory(baseStore, { maxEntries: 100 }), [baseStore]);
   const store = history.trackedStore;
   const transientStore = useMemo(() => createBoardTransientStore(), []);
 
@@ -215,10 +425,12 @@ export function App() {
     history.getState,
   );
 
+  // In server mode, real-time Yjs WebSocket sync replaces debounced REST PUT saves.
   const persistence = useBoardPersistence({
     store: baseStore,
-    repository,
+    repository: activeRepository,
     debounceMs: 300,
+    disabled: Boolean(activeServerBoardId),
     initialStatus: bootstrap.initialStatus,
     initialError: bootstrap.initialError,
   });
@@ -262,9 +474,327 @@ export function App() {
     setToast({ id: nextToastIdRef.current++, tone, text });
   }, []);
 
+  useEffect(() => {
+    if (shareBootstrapError) {
+      showToast("error", shareBootstrapError);
+      onClearShareBootstrapError();
+    }
+  }, [onClearShareBootstrapError, shareBootstrapError, showToast]);
+
   const dismissToast = useCallback(() => {
     setToast(null);
   }, []);
+
+  const refreshCommentsRef = useRef<() => Promise<void>>(async () => {});
+  const refreshCommentsSilentRef = useRef<() => void>(() => {});
+  const refreshNotificationsSilentRef = useRef<() => void>(() => {});
+
+  const aiJobs = useAiJobs({
+    boardId: activeServerBoardId,
+    apiClient: DEFAULT_API_CLIENT,
+    isOpen: isAiPanelOpen,
+    onNotify: showToast,
+    onJobApplied: (response) => {
+      if ((response.createdCommentIds?.length ?? 0) > 0) {
+        void refreshCommentsRef.current();
+      }
+    },
+  });
+
+  const handleToggleAiPanel = useCallback(() => {
+    setIsAiPanelOpen((open) => {
+      if (!open) {
+        setIsCommentsOpen(false);
+        setIsNotificationsOpen(false);
+        setIsHistoryOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const handleToggleComments = useCallback(() => {
+    setIsCommentsOpen((open) => {
+      if (!open) {
+        setIsAiPanelOpen(false);
+        setIsNotificationsOpen(false);
+        setIsHistoryOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const handleToggleNotifications = useCallback(() => {
+    setIsNotificationsOpen((open) => {
+      if (!open) {
+        setIsAiPanelOpen(false);
+        setIsCommentsOpen(false);
+        setIsHistoryOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const handleToggleHistory = useCallback(() => {
+    setIsHistoryOpen((open) => {
+      if (!open) {
+        setIsAiPanelOpen(false);
+        setIsCommentsOpen(false);
+        setIsNotificationsOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const handleClusterWithAi = useCallback(() => {
+    setPreferredAiJobType("CLUSTER_NOTES");
+    setIsCommentsOpen(false);
+    setIsNotificationsOpen(false);
+    setIsHistoryOpen(false);
+    setIsAiPanelOpen(true);
+  }, []);
+
+  const handleVersionRestored = useCallback(
+    (_version: number, restoredFromVersion?: number) => {
+      history.clear();
+      setEditingObjectId(null);
+      showToast(
+        "info",
+        restoredFromVersion
+          ? `Board restored to version ${restoredFromVersion}.`
+          : "Board restored to an earlier version.",
+      );
+    },
+    [history, showToast],
+  );
+
+  const handleCommentsChanged = useCallback(() => {
+    refreshCommentsSilentRef.current();
+  }, []);
+
+  const handleNotificationCreated = useCallback(() => {
+    refreshNotificationsSilentRef.current();
+  }, []);
+
+  const handleRealtimeReconnected = useCallback(() => {
+    refreshCommentsSilentRef.current();
+    refreshNotificationsSilentRef.current();
+  }, []);
+
+  const collaboration = useBoardCollaboration({
+    boardId: activeServerBoardId && serverBoardHydrated ? activeServerBoardId : null,
+    store: baseStore,
+    apiClient: DEFAULT_API_CLIENT,
+    transientStore,
+    selectedObjectIds,
+    onVersionRestored: handleVersionRestored,
+    onCommentsChanged: handleCommentsChanged,
+    onNotificationCreated: handleNotificationCreated,
+    onReconnected: handleRealtimeReconnected,
+  });
+  const collabSnapshot = collaboration.snapshot;
+  const isReadOnly = Boolean(activeServerBoardId) && !collabSnapshot.canEdit;
+  const canCommentOnCanvas = !activeServerBoardId || (!isGuestShare && collabSnapshot.canComment);
+  const networkStatus = useNetworkStatus(Boolean(activeServerBoardId), collabSnapshot.status);
+  const boardComments = useBoardComments({
+    apiClient: DEFAULT_API_CLIENT,
+    boardId: activeServerBoardId,
+    enabled: Boolean(activeServerBoardId && serverBoardHydrated && !isGuestShare),
+  });
+  const isRealtimeWsConnected =
+    Boolean(activeServerBoardId) &&
+    !isGuestShare &&
+    (collabSnapshot.status === "connected" || collabSnapshot.status === "syncing");
+  const handleNewUnreadNotification = useCallback(
+    (notification: NotificationSummary) => {
+      showToast("info", notification.title);
+    },
+    [showToast],
+  );
+  const notifications = useNotifications({
+    apiClient: DEFAULT_API_CLIENT,
+    realtimeConnected: isRealtimeWsConnected,
+    onNewUnreadNotification: handleNewUnreadNotification,
+  });
+  useEffect(() => {
+    refreshCommentsRef.current = () => boardComments.refresh();
+    refreshCommentsSilentRef.current = boardComments.refreshSilent;
+  }, [boardComments]);
+  useEffect(() => {
+    refreshNotificationsSilentRef.current = notifications.refreshSilent;
+  }, [notifications]);
+
+  // Honor pending deep-link into a comment thread after switching boards from a notification.
+  useEffect(() => {
+    if (!pendingCommentNav || !activeServerBoardId || !serverBoardHydrated) {
+      return;
+    }
+    if (pendingCommentNav.boardId !== activeServerBoardId) {
+      return;
+    }
+    queueMicrotask(() => {
+      boardComments.setFilter("all");
+      setActiveCommentThreadId(pendingCommentNav.threadId);
+      setIsAiPanelOpen(false);
+      setIsNotificationsOpen(false);
+      setIsHistoryOpen(false);
+      setIsCommentsOpen(true);
+      onSetPendingCommentNav(null);
+    });
+  }, [activeServerBoardId, boardComments, onSetPendingCommentNav, pendingCommentNav, serverBoardHydrated]);
+
+  const handleSelectNotification = useCallback(
+    (notification: NotificationSummary) => {
+      if (!notification.readAt) {
+        void notifications.markRead(notification.id);
+      }
+      if (
+        (notification.type === "COMMENT_MENTION" || notification.type === "COMMENT_REPLY") &&
+        notification.boardId
+      ) {
+        const metaParentId =
+          notification.metadata && typeof notification.metadata.parentId === "string"
+            ? notification.metadata.parentId
+            : null;
+        const threadId = metaParentId ?? notification.commentId;
+        setIsNotificationsOpen(false);
+        setIsServerBoardsOpen(false);
+        if (notification.boardId === activeServerBoardId) {
+          boardComments.setFilter("all");
+          if (threadId) {
+            setActiveCommentThreadId(threadId);
+          }
+          setIsAiPanelOpen(false);
+          setIsHistoryOpen(false);
+          setIsCommentsOpen(true);
+        } else {
+          if (threadId) {
+            onSetPendingCommentNav({ boardId: notification.boardId, threadId });
+          }
+          onOpenBoardMode(notification.boardId);
+        }
+        return;
+      }
+      if (notification.type === "INVITATION_RECEIVED" && !notification.boardId) {
+        setIsNotificationsOpen(false);
+        setServerBoardsInitialTab("invitations");
+        setIsServerBoardsOpen(true);
+        return;
+      }
+      if (notification.boardId && notification.type !== "BOARD_ACCESS_REVOKED") {
+        setIsNotificationsOpen(false);
+        setIsServerBoardsOpen(false);
+        if (notification.boardId !== activeServerBoardId) {
+          onOpenBoardMode(notification.boardId);
+        }
+      }
+    },
+    [
+      activeServerBoardId,
+      boardComments,
+      notifications,
+      onOpenBoardMode,
+      onSetPendingCommentNav,
+    ],
+  );
+
+  // Load and refresh effective capabilities (AI, export, restore) whenever the board
+  // or live collaboration permissions change (UI convenience only; server enforces).
+  useEffect(() => {
+    if (!activeServerBoardId || !DEFAULT_API_CLIENT.hasAuth()) {
+      return;
+    }
+    let cancelled = false;
+    void DEFAULT_API_CLIENT.getBoardAccess(activeServerBoardId).then(
+      ({ access }) => {
+        if (cancelled) return;
+        const permSet = new Set(access.effectivePermissions);
+        setBoardCapabilities({
+          canGenerateAi: !access.isArchived && !access.isShareLink && permSet.has("ai.generate"),
+          canApplyAi: !access.isArchived && !access.isShareLink && permSet.has("ai.apply"),
+          canExport: permSet.has("board.export"),
+          canRestoreVersion: !access.isArchived && !access.isShareLink && permSet.has("board.update"),
+        });
+      },
+      () => {
+        if (!cancelled) {
+          setBoardCapabilities({
+            canGenerateAi: false,
+            canApplyAi: false,
+            canExport: false,
+            canRestoreVersion: false,
+          });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeServerBoardId,
+    collabSnapshot.canEdit,
+    collabSnapshot.canComment,
+    collabSnapshot.readOnlyReason,
+  ]);
+
+  // Exit in-flight canvas gestures immediately when entering read-only mode.
+  useEffect(() => {
+    if (!isReadOnly) {
+      return;
+    }
+    viewportRef.current?.cancelInteraction?.();
+  }, [isReadOnly]);
+
+  const effectiveEditingObjectId = isReadOnly ? null : editingObjectId;
+  const effectiveToolMode: ToolMode =
+    (isReadOnly && isCreationTool(toolMode)) || (toolMode === "comment" && !canCommentOnCanvas)
+      ? "select"
+      : toolMode;
+
+  // Load board metadata & authorize before opening the live Yjs WebSocket session.
+  useEffect(() => {
+    if (!activeServerBoardId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void DEFAULT_API_CLIENT.getBoardDocument(activeServerBoardId).then(
+      (doc) => {
+        if (cancelled) {
+          return;
+        }
+        baseStore.setBoardMetaLocal({
+          title: doc.meta.title,
+          updatedAt: doc.meta.updatedAt,
+        });
+        history.clear();
+        setSelectedObjectIds([]);
+        setEditingObjectId(null);
+        setServerBoardHydrated(true);
+        persistence.markSynced(baseStore.getSnapshot().version, doc.meta.updatedAt);
+        scheduleFitToContent();
+        if (DEFAULT_API_CLIENT.hasAuth() && !DEFAULT_API_CLIENT.hasShareTokenForBoard(activeServerBoardId)) {
+          void DEFAULT_API_CLIENT.recordBoardVisit(activeServerBoardId).catch(() => {});
+        }
+      },
+      (err: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        const message =
+          err instanceof Error ? err.message : "Failed to load board from server.";
+        persistence.setExternalStatus("error", message);
+        showToast("error", message);
+        setIsServerBoardsOpen(true);
+      },
+    );
+
+    return () => {
+      cancelled = true;
+    };
+    // Intentionally keyed strictly on activeServerBoardId (component also remounts per board).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeServerBoardId]);
 
   // Auto-dismiss transient info/success notifications.
   useEffect(() => {
@@ -332,6 +862,9 @@ export function App() {
 
   const handleRenameBoard = useCallback(
     (title: string) => {
+      if (isReadOnly) {
+        return;
+      }
       history.transaction(
         "Rename board",
         () => {
@@ -340,26 +873,35 @@ export function App() {
         { coalesceKey: "meta:title" },
       );
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleUndo = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const undone = history.undo();
     if (undone !== null) {
       setEditingObjectId(null);
       setContextMenu(null);
     }
-  }, [history]);
+  }, [history, isReadOnly]);
 
   const handleRedo = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const redone = history.redo();
     if (redone !== null) {
       setEditingObjectId(null);
       setContextMenu(null);
     }
-  }, [history]);
+  }, [history, isReadOnly]);
 
   const handleClearBoard = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     history.transaction("Clear board", () => {
       store.clear();
     });
@@ -367,9 +909,12 @@ export function App() {
     setEditingObjectId(null);
     setContextMenu(null);
     setToolMode("select");
-  }, [history, store]);
+  }, [history, isReadOnly, store]);
 
   const handleLoadSampleBoard = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     history.transaction("Load sample board", () => {
       store.replaceObjects(SAMPLE_BOARD_OBJECTS);
     });
@@ -378,22 +923,133 @@ export function App() {
     setContextMenu(null);
     setToolMode("select");
     scheduleFitToContent();
-  }, [history, scheduleFitToContent, store]);
+  }, [history, isReadOnly, scheduleFitToContent, store]);
 
   const handleExportBoard = useCallback(() => {
-    try {
-      const filename = downloadBoardJson(baseStore.getSnapshot());
-      showToast("success", `Exported ${filename}`);
-    } catch (error) {
-      showToast(
-        "error",
-        error instanceof Error ? `Export failed: ${error.message}` : "Export failed.",
-      );
-    }
-  }, [baseStore, showToast]);
+    setIsExportOpen(true);
+  }, []);
+
+  const handleApplyTemplate = useCallback(
+    (templateId: BoardTemplateId, mode: "append" | "replace") => {
+      if (isReadOnly) {
+        return;
+      }
+      const existing = store.getObjects();
+      const offsetX = mode === "append" && existing.length > 0 ? 120 : 0;
+      const offsetY = mode === "append" && existing.length > 0 ? 80 : 0;
+      const idPrefix = `${templateId}-${Math.random().toString(36).slice(2, 8)}`;
+      const templateObjects = buildTemplateObjects(templateId, {
+        idPrefix,
+        offsetX,
+        offsetY,
+        updatedBy: "local-user",
+      });
+      history.transaction(`Insert ${templateId.replace("_", " ")} template`, () => {
+        if (mode === "replace") {
+          store.replaceObjects(templateObjects);
+        } else {
+          store.addObjects(templateObjects);
+        }
+      });
+      setSelectedObjectIds([]);
+      setEditingObjectId(null);
+      setToolMode("select");
+      showToast("success", `Inserted ${templateObjects.length} template objects.`);
+      scheduleFitToContent();
+    },
+    [history, isReadOnly, scheduleFitToContent, showToast, store],
+  );
+
+  const handleCreateBoardFromTemplate = useCallback(
+    async (template: BoardTemplateSummary) => {
+      if (!DEFAULT_API_CLIENT.hasAuth()) {
+        handleApplyTemplate(template.id, "replace");
+        return;
+      }
+      try {
+        const wsRes = await DEFAULT_API_CLIENT.listWorkspaces(1, 1);
+        const wsId =
+          wsRes.workspaces[0]?.id ??
+          (await DEFAULT_API_CLIENT.createWorkspace("My Workspace")).workspace.id;
+        const created = await DEFAULT_API_CLIENT.createBoard(wsId, {
+          title: template.defaultTitle,
+          templateId: template.id,
+        });
+        showToast("success", `Created "${created.board.title}" from template`);
+        onOpenBoardMode(created.board.id);
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error ? err.message : "Failed to create board from template.",
+        );
+      }
+    },
+    [handleApplyTemplate, onOpenBoardMode, showToast],
+  );
+
+  const handlePlaceCommentPin = useCallback(
+    (worldPoint: Point) => {
+      if (!canCommentOnCanvas) {
+        return;
+      }
+      setPendingCommentAnchor({ position: worldPoint });
+      setActiveCommentThreadId(null);
+      setIsAiPanelOpen(false);
+      setIsNotificationsOpen(false);
+      setIsHistoryOpen(false);
+      setIsCommentsOpen(true);
+      setToolMode("select");
+    },
+    [canCommentOnCanvas],
+  );
+
+  const handleAddCommentForObject = useCallback(
+    (obj: BoardObject) => {
+      if (!canCommentOnCanvas) {
+        return;
+      }
+      const label =
+        obj.type === "frame"
+          ? obj.title || "frame"
+          : obj.type === "sticky_note" || obj.type === "text" || obj.type === "shape"
+            ? (obj.text ?? obj.type).slice(0, 28) || obj.type
+            : obj.type;
+      setPendingCommentAnchor({ objectId: obj.id, objectLabel: label });
+      setActiveCommentThreadId(null);
+      setIsAiPanelOpen(false);
+      setIsNotificationsOpen(false);
+      setIsHistoryOpen(false);
+      setIsCommentsOpen(true);
+    },
+    [canCommentOnCanvas],
+  );
+
+  const handleJumpToComment = useCallback(
+    (comment: CommentSummary) => {
+      if (comment.objectId) {
+        const target = store.getObjectById(comment.objectId);
+        if (target) {
+          const bounds = getBoardObjectBounds(target);
+          viewportRef.current?.panToWorld(
+            { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
+            true,
+          );
+          setSelectedObjectIds([target.id]);
+          return;
+        }
+      }
+      if (comment.position) {
+        viewportRef.current?.panToWorld(comment.position, true);
+      }
+    },
+    [store],
+  );
 
   const handleImportBoardFile = useCallback(
     async (file: File) => {
+      if (isReadOnly) {
+        return;
+      }
       const result = await readBoardJsonFile(file);
       if (!result.ok) {
         showToast("error", `Import failed: ${result.error}`);
@@ -419,7 +1075,7 @@ export function App() {
       );
       scheduleFitToContent();
     },
-    [history, scheduleFitToContent, showToast, store],
+    [history, isReadOnly, scheduleFitToContent, showToast, store],
   );
 
   const handleSelectedObjectIdsChange = useCallback((ids: readonly string[]) => {
@@ -445,6 +1101,9 @@ export function App() {
 
   const handleUpdateObject = useCallback(
     (id: string, patch: BoardObjectPatch) => {
+      if (isReadOnly) {
+        return;
+      }
       const target = store.getObjectById(id);
       if (!target) {
         return;
@@ -492,11 +1151,14 @@ export function App() {
         meta.coalesceKey ? { coalesceKey: `${id}:${meta.coalesceKey}` } : undefined,
       );
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleMoveObjects = useCallback(
     (targetIds: readonly string[], delta: Point, coalesceKey?: string) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeMoveUpdates(store.getObjects(), targetIds, delta);
       if (updates.length > 0) {
         history.transaction(
@@ -508,11 +1170,14 @@ export function App() {
         );
       }
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleResizeObject = useCallback(
     (id: string, rect: Rect) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeResizeObjectUpdates(
         store.getObjects(),
         id,
@@ -526,11 +1191,14 @@ export function App() {
         store.updateObjects(updates);
       });
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleResizeConnector = useCallback(
     (id: string, start: Point, end: Point, connectionPatch?: ConnectorConnectionPatch) => {
+      if (isReadOnly) {
+        return;
+      }
       const allObjects = store.getObjects();
       const target = allObjects.find((object) => object.id === id);
       if (!target || target.type !== "connector" || target.locked) {
@@ -591,11 +1259,11 @@ export function App() {
         });
       });
     },
-    [history, store],
+    [history, isReadOnly, store],
   );
 
   const handleDeleteSelected = useCallback(() => {
-    if (validSelectedIds.length === 0) {
+    if (isReadOnly || validSelectedIds.length === 0) {
       return;
     }
     const allObjects = store.getObjects();
@@ -617,7 +1285,7 @@ export function App() {
     const deletedSet = new Set(deletableIds);
     setSelectedObjectIds((current) => current.filter((id) => !deletedSet.has(id)));
     setEditingObjectId((current) => (current && deletedSet.has(current) ? null : current));
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleCopySelected = useCallback(() => {
     const nextClipboard = cloneForClipboard(store.getObjects(), validSelectedIds);
@@ -628,6 +1296,9 @@ export function App() {
   }, [store, validSelectedIds]);
 
   const handlePasteClipboard = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const clip = clipboardRef.current;
     if (!clip || clip.objects.length === 0) {
       return;
@@ -647,10 +1318,10 @@ export function App() {
     setToolMode("select");
     setEditingObjectId(null);
     setSelectedObjectIds(pasted.map((object) => object.id));
-  }, [history, store]);
+  }, [history, isReadOnly, store]);
 
   const handleDuplicateSelected = useCallback(() => {
-    if (selectedObjects.length === 0) {
+    if (isReadOnly || selectedObjects.length === 0) {
       return;
     }
     const cloned = cloneObjectsForPaste(selectedObjects, {
@@ -666,7 +1337,7 @@ export function App() {
     setToolMode("select");
     setEditingObjectId(null);
     setSelectedObjectIds(cloned.map((object) => object.id));
-  }, [history, selectedObjects, store]);
+  }, [history, isReadOnly, selectedObjects, store]);
 
   const handleSelectAll = useCallback(() => {
     const allIds = store.getObjects().map((object) => object.id);
@@ -676,43 +1347,58 @@ export function App() {
   }, [store]);
 
   const handleBringForward = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeBringForwardUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Bring forward", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleSendBackward = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeSendBackwardUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Send backward", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleBringToFront = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeBringToFrontUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Bring to front", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleSendToBack = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const updates = computeSendToBackUpdates(store.getObjects(), validSelectedIds);
     if (updates.length > 0) {
       history.transaction("Send to back", () => {
         store.updateObjects(updates);
       });
     }
-  }, [history, store, validSelectedIds]);
+  }, [history, isReadOnly, store, validSelectedIds]);
 
   const handleAlign = useCallback(
     (direction: AlignDirection) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeAlignUpdates(store.getObjects(), validSelectedIds, direction);
       if (updates.length > 0) {
         history.transaction(`Align ${direction}`, () => {
@@ -720,11 +1406,14 @@ export function App() {
         });
       }
     },
-    [history, store, validSelectedIds],
+    [history, isReadOnly, store, validSelectedIds],
   );
 
   const handleDistribute = useCallback(
     (axis: DistributeAxis) => {
+      if (isReadOnly) {
+        return;
+      }
       const updates = computeDistributeUpdates(store.getObjects(), validSelectedIds, axis);
       if (updates.length > 0) {
         history.transaction(`Distribute ${axis}`, () => {
@@ -732,10 +1421,13 @@ export function App() {
         });
       }
     },
-    [history, store, validSelectedIds],
+    [history, isReadOnly, store, validSelectedIds],
   );
 
   const handleToggleLock = useCallback(() => {
+    if (isReadOnly) {
+      return;
+    }
     const nextLocked = selectionLockState !== "all";
     const updates = computeLockUpdates(store.getObjects(), validSelectedIds, nextLocked);
     if (updates.length > 0) {
@@ -746,30 +1438,42 @@ export function App() {
         setEditingObjectId(null);
       }
     }
-  }, [editingObjectId, history, selectionLockState, store, validSelectedIds]);
+  }, [editingObjectId, history, isReadOnly, selectionLockState, store, validSelectedIds]);
 
   const handleStartEdit = useCallback(
     (id: string) => {
+      if (isReadOnly) {
+        return;
+      }
       const target = store.getObjectById(id);
       if (!target || target.locked) return;
       setSelectedObjectIds([id]);
       setEditingObjectId(id);
     },
-    [store],
+    [isReadOnly, store],
   );
 
-  const handleObjectCreated = useCallback((object: BoardObject) => {
-    setToolMode("select");
-    setSelectedObjectIds([object.id]);
-    if (object.type === "sticky_note" || object.type === "text") {
-      setEditingObjectId(object.id);
-    } else {
-      setEditingObjectId(null);
-    }
-  }, []);
+  const handleObjectCreated = useCallback(
+    (object: BoardObject) => {
+      if (isReadOnly) {
+        return;
+      }
+      setToolMode("select");
+      setSelectedObjectIds([object.id]);
+      if (object.type === "sticky_note" || object.type === "text") {
+        setEditingObjectId(object.id);
+      } else {
+        setEditingObjectId(null);
+      }
+    },
+    [isReadOnly],
+  );
 
   const handleQuickAddAt = useCallback(
     (tool: CreateToolType, worldPoint: Point) => {
+      if (isReadOnly) {
+        return;
+      }
       const created = createBoardObjectForTool(
         tool,
         { start: worldPoint },
@@ -778,7 +1482,7 @@ export function App() {
       store.addObject(created);
       handleObjectCreated(created);
     },
-    [handleObjectCreated, store],
+    [handleObjectCreated, isReadOnly, store],
   );
 
   const handleQuickAddCenter = useCallback(
@@ -811,19 +1515,28 @@ export function App() {
     [],
   );
 
-  const handleToolModeChange = useCallback((nextMode: ToolMode) => {
-    setToolMode(nextMode);
-    setContextMenu(null);
-    if (nextMode !== "select") {
-      setEditingObjectId(null);
-    }
-  }, []);
+  const handleToolModeChange = useCallback(
+    (nextMode: ToolMode) => {
+      if (isReadOnly && isCreationTool(nextMode)) {
+        return;
+      }
+      if (nextMode === "comment" && !canCommentOnCanvas) {
+        return;
+      }
+      setToolMode(nextMode);
+      setContextMenu(null);
+      if (nextMode !== "select") {
+        setEditingObjectId(null);
+      }
+    },
+    [canCommentOnCanvas, isReadOnly],
+  );
 
   const handleShortcutAction = useCallback(
     (action: ShortcutAction) => {
       const nudgeDelta = getNudgeDelta(action);
       if (nudgeDelta) {
-        if (validSelectedIds.length > 0 && !editingObjectId) {
+        if (!isReadOnly && validSelectedIds.length > 0 && !editingObjectId) {
           handleMoveObjects(
             validSelectedIds,
             nudgeDelta,
@@ -857,6 +1570,9 @@ export function App() {
           break;
         case "tool_frame":
           handleToolModeChange("frame");
+          break;
+        case "tool_comment":
+          handleToolModeChange("comment");
           break;
         case "toggle_shortcuts_help":
           setIsShortcutsOpen((open) => !open);
@@ -944,13 +1660,14 @@ export function App() {
       handleZoomIn,
       handleZoomOut,
       handleZoomReset,
+      isReadOnly,
       isShortcutsOpen,
       validSelectedIds,
     ],
   );
 
   const { isSpacePressed } = useBoardKeyboardShortcuts({
-    isEditing: editingObjectId !== null,
+    isEditing: effectiveEditingObjectId !== null,
     isModalOpen: isShortcutsOpen,
     onAction: handleShortcutAction,
   });
@@ -960,7 +1677,7 @@ export function App() {
     const handleContextKey = (event: KeyboardEvent) => {
       const isContextKey =
         event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
-      if (!isContextKey || isShortcutsOpen || editingObjectId !== null) {
+      if (!isContextKey || isShortcutsOpen || effectiveEditingObjectId !== null) {
         return;
       }
       if (selectedObjects.length === 0) {
@@ -982,18 +1699,21 @@ export function App() {
     };
     window.addEventListener("keydown", handleContextKey);
     return () => window.removeEventListener("keydown", handleContextKey);
-  }, [editingObjectId, isShortcutsOpen, selectedObjects, transientStore]);
+  }, [effectiveEditingObjectId, isShortcutsOpen, selectedObjects, transientStore]);
 
   return (
     <main className="whiteboard-shell">
       <ReactFlowBoard
         store={store}
-        toolMode={toolMode}
+        toolMode={effectiveToolMode}
         gridMode={gridMode}
         snapEnabled={snapEnabled}
         isSpacePressed={isSpacePressed}
         selectedObjectIds={validSelectedIds}
-        editingObjectId={editingObjectId}
+        editingObjectId={effectiveEditingObjectId}
+        isReadOnly={isReadOnly}
+        canComment={canCommentOnCanvas}
+        collaborators={collabSnapshot.collaborators}
         transientStore={transientStore}
         viewportRef={viewportRef}
         onSelectedObjectIdsChange={handleSelectedObjectIdsChange}
@@ -1004,12 +1724,37 @@ export function App() {
         onResizeObject={handleResizeObject}
         onResizeConnector={handleResizeConnector}
         onRequestContextMenu={handleRequestContextMenu}
+        onPlaceCommentPin={handlePlaceCommentPin}
+      />
+
+      {activeServerBoardId && boardComments.comments.length > 0 && (
+        <CommentPinsOverlay
+          comments={boardComments.comments}
+          objects={snapshot.objects}
+          transientStore={transientStore}
+          activeThreadId={activeCommentThreadId}
+          onSelectThread={(threadId) => {
+            setActiveCommentThreadId(threadId);
+            setIsAiPanelOpen(false);
+            setIsNotificationsOpen(false);
+            setIsHistoryOpen(false);
+            setIsCommentsOpen(true);
+          }}
+        />
+      )}
+
+      <OfflineBanner
+        networkStatus={networkStatus}
+        onRetry={activeServerBoardId ? collaboration.reconnect : undefined}
       />
 
       {snapshot.objects.length === 0 && (
         <EmptyBoardState
+          isReadOnly={isReadOnly}
+          canComment={canCommentOnCanvas}
           onQuickAdd={handleQuickAddCenter}
           onLoadSampleBoard={handleLoadSampleBoard}
+          onOpenTemplates={() => setIsTemplatesOpen(true)}
           onOpenShortcuts={handleToggleShortcuts}
         />
       )}
@@ -1021,18 +1766,42 @@ export function App() {
           snapEnabled={snapEnabled}
           isMiniMapOpen={isMiniMapOpen}
           isShortcutsOpen={isShortcutsOpen}
+          isAiPanelOpen={isAiPanelOpen}
+          aiActiveCount={aiJobs.activeCount}
+          isCommentsOpen={isCommentsOpen}
+          openCommentCount={boardComments.openThreadCount}
+          isNotificationsOpen={isNotificationsOpen}
+          unreadNotificationCount={notifications.unreadCount}
+          isHistoryOpen={isHistoryOpen}
+          networkStatus={networkStatus}
           canUndo={historyState.canUndo}
           canRedo={historyState.canRedo}
           undoLabel={historyState.undoLabel}
           redoLabel={historyState.redoLabel}
           persistenceStatus={persistence.status}
           persistenceError={persistence.error}
+          storageMode={activeServerBoardId ? "server" : "local"}
+          isGuestShare={isGuestShare}
+          realtimeStatus={collabSnapshot.status}
+          realtimeError={collabSnapshot.error}
+          isReadOnly={isReadOnly}
+          canExport={!activeServerBoardId || boardCapabilities.canExport}
+          readOnlyReason={collabSnapshot.readOnlyReason}
+          collaborators={collabSnapshot.collaborators}
+          onOpenBoards={() => setIsServerBoardsOpen(true)}
+          onOpenShare={() => setIsShareOpen(true)}
+          onRetrySave={activeServerBoardId ? collaboration.reconnect : persistence.retrySave}
           onRenameBoard={handleRenameBoard}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onToggleSnap={handleToggleSnap}
           onToggleMiniMap={handleToggleMiniMap}
           onToggleShortcuts={handleToggleShortcuts}
+          onToggleAiPanel={handleToggleAiPanel}
+          onToggleComments={handleToggleComments}
+          onToggleNotifications={handleToggleNotifications}
+          onToggleHistory={handleToggleHistory}
+          onOpenTemplates={() => setIsTemplatesOpen(true)}
           onFitToContent={handleFitToContent}
           onSelectAll={handleSelectAll}
           onExportBoard={handleExportBoard}
@@ -1042,8 +1811,10 @@ export function App() {
         />
 
         <CanvasToolbar
-          toolMode={toolMode}
+          toolMode={effectiveToolMode}
           isSpacePressed={isSpacePressed}
+          isReadOnly={isReadOnly}
+          canComment={canCommentOnCanvas}
           transientStore={transientStore}
           onToolModeChange={handleToolModeChange}
         />
@@ -1052,6 +1823,7 @@ export function App() {
           <ObjectToolbar
             selectedObjects={selectedObjects}
             lockState={selectionLockState}
+            isReadOnly={isReadOnly}
             transientStore={transientStore}
             onUpdate={handleUpdateObject}
             onAlign={handleAlign}
@@ -1065,8 +1837,95 @@ export function App() {
             onToggleLock={handleToggleLock}
             onDelete={handleDeleteSelected}
             onStartEdit={handleStartEdit}
+            {...(activeServerBoardId && !isReadOnly && boardCapabilities.canGenerateAi
+              ? { onClusterWithAi: handleClusterWithAi }
+              : {})}
+            {...(activeServerBoardId && canCommentOnCanvas
+              ? { onAddCommentForObject: handleAddCommentForObject }
+              : {})}
           />
         )}
+
+        <AiPanel
+          isOpen={isAiPanelOpen}
+          isServerBoard={Boolean(activeServerBoardId)}
+          canGenerate={boardCapabilities.canGenerateAi}
+          canApply={boardCapabilities.canApplyAi}
+          selectedObjectIds={validSelectedIds}
+          preferredJobType={preferredAiJobType}
+          controller={aiJobs}
+          onClose={() => setIsAiPanelOpen(false)}
+          onOpenBoards={() => {
+            setIsAiPanelOpen(false);
+            setIsServerBoardsOpen(true);
+          }}
+        />
+
+        <CommentsPanel
+          isOpen={isCommentsOpen}
+          isServerBoard={Boolean(activeServerBoardId)}
+          comments={boardComments.comments}
+          collaborators={boardComments.collaborators}
+          filter={boardComments.filter}
+          loading={boardComments.loading}
+          error={boardComments.error}
+          canComment={boardComments.canComment}
+          canResolve={boardComments.canResolve}
+          currentUserId={boardComments.currentUserId}
+          activeThreadId={activeCommentThreadId}
+          pendingAnchor={pendingCommentAnchor}
+          onClearPendingAnchor={() => setPendingCommentAnchor(null)}
+          onFilterChange={boardComments.setFilter}
+          onSelectThread={setActiveCommentThreadId}
+          onJumpToComment={handleJumpToComment}
+          onCreateComment={boardComments.createComment}
+          onUpdateComment={boardComments.updateComment}
+          onDeleteComment={boardComments.deleteComment}
+          onResolveComment={boardComments.resolveComment}
+          onReopenComment={boardComments.reopenComment}
+          onOpenBoards={() => {
+            setIsCommentsOpen(false);
+            setIsServerBoardsOpen(true);
+          }}
+          onClose={() => setIsCommentsOpen(false)}
+        />
+
+        <NotificationsPanel
+          isOpen={isNotificationsOpen}
+          isAuthenticated={notifications.isAuthenticated}
+          notifications={notifications.notifications}
+          unreadCount={notifications.unreadCount}
+          filter={notifications.filter}
+          loading={notifications.loading}
+          loadingMore={notifications.loadingMore}
+          error={notifications.error}
+          hasMore={notifications.hasMore}
+          onFilterChange={notifications.setFilter}
+          onMarkRead={(id) => void notifications.markRead(id)}
+          onMarkAllRead={() => void notifications.markAllRead()}
+          onSelectNotification={handleSelectNotification}
+          onLoadMore={() => void notifications.loadMore()}
+          onOpenSignIn={() => {
+            setIsNotificationsOpen(false);
+            setIsServerBoardsOpen(true);
+          }}
+          onClose={() => setIsNotificationsOpen(false)}
+        />
+
+        <HistoryPanel
+          isOpen={isHistoryOpen}
+          isServerBoard={Boolean(activeServerBoardId)}
+          boardId={activeServerBoardId}
+          apiClient={DEFAULT_API_CLIENT}
+          canRestore={boardCapabilities.canRestoreVersion}
+          undoLabel={historyState.undoLabel}
+          redoLabel={historyState.redoLabel}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onVersionRestored={() => history.clear()}
+          onClose={() => setIsHistoryOpen(false)}
+          onNotify={showToast}
+        />
 
         {isMiniMapOpen && (
           <MiniMapNavigator
@@ -1094,6 +1953,7 @@ export function App() {
         menu={contextMenu}
         selectedObjects={selectedObjects}
         lockState={selectionLockState}
+        isReadOnly={isReadOnly}
         hasClipboard={hasClipboard}
         totalObjects={snapshot.objects.length}
         gridMode={gridMode}
@@ -1121,6 +1981,65 @@ export function App() {
       />
 
       <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={handleCloseShortcuts} />
+
+      <TemplatePickerModal
+        isOpen={isTemplatesOpen}
+        isServerBoard={Boolean(activeServerBoardId)}
+        canApplyToCurrentBoard={!isReadOnly}
+        onClose={() => setIsTemplatesOpen(false)}
+        onApplyTemplate={handleApplyTemplate}
+        onCreateBoardFromTemplate={(tpl) => void handleCreateBoardFromTemplate(tpl)}
+      />
+
+      <ExportModal
+        isOpen={isExportOpen}
+        snapshot={snapshot}
+        selectedIds={validSelectedIds}
+        canExport={!activeServerBoardId || boardCapabilities.canExport}
+        onClose={() => setIsExportOpen(false)}
+        onNotify={showToast}
+      />
+
+      <ShareBoardModal
+        isOpen={isShareOpen}
+        boardId={activeServerBoardId}
+        boardTitle={snapshot.meta.title}
+        apiClient={DEFAULT_API_CLIENT}
+        onClose={() => setIsShareOpen(false)}
+        onNotify={showToast}
+      />
+
+      <AcceptInviteDialog
+        token={pendingInviteToken && DEFAULT_API_CLIENT.hasAuth() ? pendingInviteToken : null}
+        apiClient={DEFAULT_API_CLIENT}
+        onClose={onClearPendingInviteToken}
+        onAccepted={(inv) => {
+          onClearPendingInviteToken();
+          if (inv.boardId) {
+            onOpenBoardMode(inv.boardId);
+          } else {
+            setIsServerBoardsOpen(true);
+          }
+        }}
+        onNotify={showToast}
+      />
+
+      <ServerBoardsModal
+        isOpen={isServerBoardsOpen}
+        apiClient={DEFAULT_API_CLIENT}
+        localRepository={DEFAULT_BOARD_REPOSITORY}
+        localBoardId={DEFAULT_BOARD_ID}
+        activeServerBoardId={activeServerBoardId}
+        pendingInviteToken={pendingInviteToken}
+        initialTab={serverBoardsInitialTab}
+        onClearInitialTab={() => setServerBoardsInitialTab(null)}
+        notifications={notifications}
+        onSelectNotification={handleSelectNotification}
+        onClearPendingInviteToken={onClearPendingInviteToken}
+        onClose={() => setIsServerBoardsOpen(false)}
+        onOpenBoard={onOpenBoardMode}
+        onNotify={showToast}
+      />
 
       <ToastNotice
         toast={

@@ -2,7 +2,7 @@
 
 Real-time collaborative infinite whiteboard monorepo foundation.
 
-> **Status:** Initial monorepo scaffolding only. Core product features (whiteboard canvas interactions, authentication flows, CRDT persistence, and AI workflows) are intentionally not implemented yet.
+> **Status:** Active development — canvas UI, auth/RBAC, board persistence, and single-port real-time collaboration (Yjs + y-protocols + ws) are implemented. AI workflows are pending.
 
 ## Tech Stack
 
@@ -10,7 +10,7 @@ Real-time collaborative infinite whiteboard monorepo foundation.
 - **Language:** TypeScript (strict mode, ESM)
 - **Frontend:** React + Vite (`apps/web`)
 - **Backend API:** Node.js + Express (`apps/api`)
-- **Realtime:** Yjs + Hocuspocus (`apps/realtime`)
+- **Realtime:** Yjs + y-protocols + `ws` (`@mirro/realtime`, mounted on `apps/api`'s single HTTP server at `/ws`)
 - **Database:** PostgreSQL + Prisma (`packages/database`)
 - **Background Jobs:** Redis + BullMQ (`apps/ai-worker`)
 - **AI Integration:** OpenAI SDK (`packages/ai`)
@@ -22,8 +22,8 @@ Real-time collaborative infinite whiteboard monorepo foundation.
 mirro/
 ├── apps/
 │   ├── web/                 # React + Vite frontend
-│   ├── api/                 # Express REST API (health check)
-│   ├── realtime/            # Hocuspocus + Yjs WebSocket server
+│   ├── api/                 # Express REST API + single-port HTTP/WS server (/api, /health, /ws)
+│   ├── realtime/            # Importable Yjs + y-protocols + ws module (no standalone listener)
 │   └── ai-worker/           # BullMQ background AI worker
 ├── packages/
 │   ├── database/            # Prisma schema and shared client
@@ -104,8 +104,8 @@ mirro/
 Default local endpoints:
 
 - Web frontend: `http://localhost:5173`
-- API health check: `http://localhost:4000/health`
-- Realtime WebSocket server: `ws://localhost:4001`
+- API server: `http://localhost:4000` (health check: `http://localhost:4000/health`)
+- Realtime WebSocket endpoint (same server & port): `ws://localhost:4000/ws`
 - PostgreSQL: `localhost:5432`
 - Redis: `localhost:6379`
 
@@ -131,10 +131,11 @@ Default local endpoints:
 
 ```bash
 npm run dev --workspace=@mirro/web
-npm run dev --workspace=@mirro/api
-npm run dev --workspace=@mirro/realtime
+npm run dev --workspace=@mirro/api        # Serves REST /api, /health, and WebSocket /ws on one port
 npm run dev --workspace=@mirro/ai-worker
 ```
+
+`@mirro/realtime` is compiled as an importable workspace library (`npm run build --workspace=@mirro/realtime`) and does not run its own listener.
 
 To verify the AI worker handles a test job when Redis is running:
 

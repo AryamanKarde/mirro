@@ -86,6 +86,7 @@ export const ShapeObjectSchema = BaseBoardObjectSchema.extend({
   underline: z.boolean().optional(),
   strikethrough: z.boolean().optional(),
   align: TextAlignSchema.optional(),
+  rotation: z.number().finite().optional(),
 });
 export type ShapeObject = z.infer<typeof ShapeObjectSchema>;
 
@@ -99,6 +100,7 @@ export const TextObjectSchema = BaseBoardObjectSchema.extend({
   fontStyle: FontStyleSchema.optional(),
   underline: z.boolean().optional(),
   strikethrough: z.boolean().optional(),
+  rotation: z.number().finite().optional(),
 });
 export type TextObject = z.infer<typeof TextObjectSchema>;
 
@@ -116,6 +118,7 @@ export const ConnectorObjectSchema = BaseBoardObjectSchema.extend({
   startAnchor: ConnectorAnchorSchema.optional(),
   endAnchor: ConnectorAnchorSchema.optional(),
   routeType: ConnectorRouteTypeSchema.optional(),
+  label: z.string().optional(),
 });
 export type ConnectorObject = z.infer<typeof ConnectorObjectSchema>;
 

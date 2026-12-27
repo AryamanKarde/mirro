@@ -80,6 +80,7 @@ function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
   const { object } = data;
   const {
     isSelectMode,
+    isReadOnly,
     onObjectPointerDown,
     onObjectContextMenu,
     onStartEdit,
@@ -104,7 +105,11 @@ function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
   return (
     <div
       className={`board-shape ${isSelected ? "is-selected" : ""} ${isSelectMode ? "is-interactive" : ""} ${isLocked ? "is-locked" : ""} ${isDragging ? "is-dragging" : ""}`}
-      style={{ width, height }}
+      style={{
+        width,
+        height,
+        transform: object.rotation ? `rotate(${object.rotation}deg)` : undefined,
+      }}
       onPointerDown={(event) => {
         if (!isSelectMode || isEditing) return;
         onObjectPointerDown(object.id, event);
@@ -119,7 +124,7 @@ function ShapeNodeComponent({ data }: NodeProps<Node<ShapeNodeData, "shape">>) {
       }}
       onDragStart={(event) => event.preventDefault()}
       onDoubleClick={(event) => {
-        if (!isSelectMode || isLocked) return;
+        if (!isSelectMode || isReadOnly || isLocked) return;
         event.stopPropagation();
         onStartEdit(object.id);
       }}

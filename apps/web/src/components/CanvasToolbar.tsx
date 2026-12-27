@@ -2,6 +2,7 @@ import { memo, useCallback, useSyncExternalStore } from "react";
 import type { ToolMode } from "../canvas/canvas-adapter.js";
 import type { BoardTransientStore } from "../canvas/transient-store.js";
 import {
+  CommentIcon,
   ConnectorIcon,
   CursorIcon,
   EllipseIcon,
@@ -16,6 +17,8 @@ import { TooltipButton } from "./TooltipButton.js";
 export interface CanvasToolbarProps {
   toolMode: ToolMode;
   isSpacePressed?: boolean;
+  isReadOnly?: boolean;
+  canComment?: boolean;
   transientStore: BoardTransientStore;
   onToolModeChange: (mode: ToolMode) => void;
 }
@@ -28,6 +31,7 @@ const TOOL_HINTS: Partial<Record<ToolMode, string>> = {
   text: "Text · Click or drag to add text",
   connector: "Connector · Drag from start to end",
   frame: "Frame · Click or drag to frame content",
+  comment: "Comment · Click anywhere to pin a thread",
 };
 
 const CursorCoordinates = memo(function CursorCoordinates({
@@ -61,6 +65,8 @@ const CursorCoordinates = memo(function CursorCoordinates({
 function CanvasToolbarComponent({
   toolMode,
   isSpacePressed = false,
+  isReadOnly = false,
+  canComment = true,
   transientStore,
   onToolModeChange,
 }: CanvasToolbarProps) {
@@ -97,6 +103,7 @@ function CanvasToolbarComponent({
           label="Sticky note"
           shortcut={["N"]}
           placement="right"
+          disabled={isReadOnly}
           className={effectiveTool === "sticky_note" ? "is-active" : ""}
           aria-pressed={effectiveTool === "sticky_note"}
           onClick={() => onToolModeChange("sticky_note")}
@@ -107,6 +114,7 @@ function CanvasToolbarComponent({
           label="Rectangle"
           shortcut={["R"]}
           placement="right"
+          disabled={isReadOnly}
           className={effectiveTool === "rectangle" ? "is-active" : ""}
           aria-pressed={effectiveTool === "rectangle"}
           onClick={() => onToolModeChange("rectangle")}
@@ -117,6 +125,7 @@ function CanvasToolbarComponent({
           label="Ellipse"
           shortcut={["O"]}
           placement="right"
+          disabled={isReadOnly}
           className={effectiveTool === "ellipse" ? "is-active" : ""}
           aria-pressed={effectiveTool === "ellipse"}
           onClick={() => onToolModeChange("ellipse")}
@@ -127,6 +136,7 @@ function CanvasToolbarComponent({
           label="Text"
           shortcut={["T"]}
           placement="right"
+          disabled={isReadOnly}
           className={effectiveTool === "text" ? "is-active" : ""}
           aria-pressed={effectiveTool === "text"}
           onClick={() => onToolModeChange("text")}
@@ -137,6 +147,7 @@ function CanvasToolbarComponent({
           label="Connector"
           shortcut={["L"]}
           placement="right"
+          disabled={isReadOnly}
           className={effectiveTool === "connector" ? "is-active" : ""}
           aria-pressed={effectiveTool === "connector"}
           onClick={() => onToolModeChange("connector")}
@@ -147,11 +158,23 @@ function CanvasToolbarComponent({
           label="Frame"
           shortcut={["F"]}
           placement="right"
+          disabled={isReadOnly}
           className={effectiveTool === "frame" ? "is-active" : ""}
           aria-pressed={effectiveTool === "frame"}
           onClick={() => onToolModeChange("frame")}
         >
           <FrameIcon />
+        </TooltipButton>
+        <TooltipButton
+          label="Comment"
+          shortcut={["C"]}
+          placement="right"
+          disabled={!canComment}
+          className={effectiveTool === "comment" ? "is-active" : ""}
+          aria-pressed={effectiveTool === "comment"}
+          onClick={() => onToolModeChange("comment")}
+        >
+          <CommentIcon />
         </TooltipButton>
       </nav>
 

@@ -11,6 +11,7 @@ export type ShortcutAction =
   | "tool_text"
   | "tool_connector"
   | "tool_frame"
+  | "tool_comment"
   | "cancel_tool"
   | "delete_selected"
   | "copy_selected"
@@ -162,6 +163,8 @@ export function resolveShortcutAction(event: ShortcutKeyEvent): ShortcutAction |
         return "tool_connector";
       case "f":
         return "tool_frame";
+      case "c":
+        return "tool_comment";
     }
   }
 

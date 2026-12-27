@@ -127,6 +127,7 @@ export function createBoardInteractionStore(): BoardInteractionStore {
 export interface BoardInteractionContextValue {
   interactionStore: BoardInteractionStore;
   isSelectMode: boolean;
+  isReadOnly: boolean;
   onObjectPointerDown: (id: string, event: ReactPointerEvent) => void;
   onObjectContextMenu: (id: string, event: ReactMouseEvent) => void;
   onStartEdit: (id: string) => void;
@@ -140,6 +141,7 @@ const noop = () => {};
 const DEFAULT_CONTEXT: BoardInteractionContextValue = {
   interactionStore: DEFAULT_STORE,
   isSelectMode: true,
+  isReadOnly: false,
   onObjectPointerDown: noop,
   onObjectContextMenu: noop,
   onStartEdit: noop,

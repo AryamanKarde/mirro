@@ -3,8 +3,10 @@ import {
   buildObjectsByIdMap,
   getBoardObjectBounds,
   getCardinalAttachmentPoints,
+  getObjectRotationDegrees,
   getObjectRotationRadians,
   getRectBounds,
+  isRotatableObject,
   normalizeDragRect,
   resolveConnectorEndpoints,
   worldRectToScreen,
@@ -26,6 +28,7 @@ import type {
   DragPreviewState,
   MarqueePreviewState,
   ResizePreviewState,
+  RotatePreviewState,
 } from "../interaction-state.js";
 import { getResizeCursor } from "../interaction-state.js";
 import type { BoardTransientStore } from "../transient-store.js";
@@ -60,13 +63,16 @@ export interface SelectionOverlayProps {
   transientStore?: BoardTransientStore | undefined;
   viewport?: Viewport | undefined;
   isSelectMode: boolean;
+  isReadOnly?: boolean;
   dragPreview: DragPreviewState | null;
   resizePreview: ResizePreviewState | null;
+  rotatePreview?: RotatePreviewState | null;
   marqueePreview: MarqueePreviewState | null;
   snapGuides?: readonly SnapGuide[];
   hoveredAttachment?: HoveredAttachmentFeedback | null;
   attachPulse?: { readonly id: number; readonly point: Point } | null;
   onStartBoxResize: (objectId: string, handle: ResizeHandle, event: ReactPointerEvent) => void;
+  onStartRotate?: (objectId: string, event: ReactPointerEvent) => void;
   onStartConnectorResize: (
     objectId: string,
     handle: ConnectorEndpointHandle,
@@ -168,13 +174,16 @@ function SelectionOverlayComponent({
   transientStore,
   viewport: viewportProp,
   isSelectMode,
+  isReadOnly = false,
   dragPreview,
   resizePreview,
+  rotatePreview = null,
   marqueePreview,
   snapGuides = [],
   hoveredAttachment = null,
   attachPulse = null,
   onStartBoxResize,
+  onStartRotate,
   onStartConnectorResize,
 }: SelectionOverlayProps) {
   const subscribeViewport = useCallback(
@@ -262,6 +271,7 @@ function SelectionOverlayComponent({
 
   const showBoxHandles =
     isSelectMode &&
+    !isReadOnly &&
     singleObject !== null &&
     singleObject.type !== "connector" &&
     !singleObject.locked &&
@@ -269,7 +279,11 @@ function SelectionOverlayComponent({
     !isDragging;
 
   const showConnectorHandles =
-    isSelectMode && singleConnector !== null && !singleConnector.locked && !isDragging;
+    isSelectMode &&
+    !isReadOnly &&
+    singleConnector !== null &&
+    !singleConnector.locked &&
+    !isDragging;
 
   const singleScreenRect =
     selectedWorldRects.length === 1 && selectedWorldRects[0]
@@ -285,6 +299,12 @@ function SelectionOverlayComponent({
           targetAttached: resolvedSingleConnector.targetResolved,
         }
       : null;
+
+  const singleRotationDeg = singleObject ? getObjectRotationDegrees(singleObject) : 0;
+  const singleRotationTransform =
+    Math.abs(singleRotationDeg) > 0.01 ? `rotate(${singleRotationDeg}deg)` : undefined;
+  const showRotateHandle =
+    showBoxHandles && singleObject !== null && isRotatableObject(singleObject) && Boolean(onStartRotate);
 
   const showIndividualBoxes = selectedWorldRects.length <= MAX_INDIVIDUAL_SELECTION_BOXES;
 
@@ -380,6 +400,7 @@ function SelectionOverlayComponent({
                 top: screenRect.y - pad,
                 width: Math.max(1, screenRect.width + pad * 2),
                 height: Math.max(1, screenRect.height + pad * 2),
+                transform: isSingle ? singleRotationTransform : undefined,
               }}
             >
               {isSingle && object.locked && (
@@ -406,7 +427,7 @@ function SelectionOverlayComponent({
         );
       })()}
 
-      {/* 8-direction resize handles for single unlocked non-connector object */}
+      {/* 8-direction resize handles and top rotation handle for single unlocked non-connector object */}
       {showBoxHandles && singleObject && singleScreenRect && (
         <div
           className="resize-handles-frame"
@@ -415,8 +436,25 @@ function SelectionOverlayComponent({
             top: singleScreenRect.y,
             width: Math.max(1, singleScreenRect.width),
             height: Math.max(1, singleScreenRect.height),
+            transform: singleRotationTransform,
           }}
         >
+          {showRotateHandle && onStartRotate && (
+            <>
+              <div className="rotate-handle-stem" aria-hidden="true" />
+              <div
+                className={`rotate-handle ${rotatePreview?.objectId === singleObject.id ? "is-active" : ""}`}
+                title="Drag to rotate (hold Shift for 15° steps)"
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                  onStartRotate(singleObject.id, event);
+                }}
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <span className="rotate-handle-dot" />
+              </div>
+            </>
+          )}
           {BOX_HANDLES.map(({ handle, xRatio, yRatio }) => (
             <div
               key={handle}
@@ -424,7 +462,7 @@ function SelectionOverlayComponent({
               style={{
                 left: `${xRatio * 100}%`,
                 top: `${yRatio * 100}%`,
-                cursor: getResizeCursor(handle),
+                cursor: getResizeCursor(handle, singleRotationDeg),
               }}
               onPointerDown={(event) => {
                 event.stopPropagation();
@@ -488,6 +526,19 @@ function SelectionOverlayComponent({
           }}
         >
           {Math.round(resizePreview.currentRect.width)} × {Math.round(resizePreview.currentRect.height)}
+        </div>
+      )}
+
+      {/* Live angle readout during rotation drag */}
+      {rotatePreview && singleObject?.id === rotatePreview.objectId && singleScreenRect && (
+        <div
+          className="resize-dimension-badge rotate-angle-badge"
+          style={{
+            left: singleScreenRect.x + singleScreenRect.width / 2,
+            top: singleScreenRect.y + singleScreenRect.height + 10,
+          }}
+        >
+          {`${Object.is(rotatePreview.currentRotation, -0) ? 0 : Math.round(rotatePreview.currentRotation * 10) / 10}°`}
         </div>
       )}
 
