@@ -253,11 +253,18 @@ function renderShape(obj: ShapeObject, clipDefs: string[], idx: number): string 
     });
   }
 
-  return `<g>${shapeEl}${textEl}</g>`;
+  const cx = obj.x + obj.width / 2;
+  const cy = obj.y + obj.height / 2;
+  const transform = obj.rotation ? ` transform="rotate(${round(obj.rotation)} ${round(cx)} ${round(cy)})"` : "";
+
+  return `<g${transform}>${shapeEl}${textEl}</g>`;
 }
 
 function renderTextObject(obj: TextObject): string {
-  return renderMultilineText({
+  const cx = obj.x + obj.width / 2;
+  const cy = obj.y + obj.height / 2;
+  const transform = obj.rotation ? ` transform="rotate(${round(obj.rotation)} ${round(cx)} ${round(cy)})"` : "";
+  const textEl = renderMultilineText({
     text: obj.text,
     x: obj.x,
     y: obj.y,
@@ -272,6 +279,7 @@ function renderTextObject(obj: TextObject): string {
     align: obj.align,
     verticalAlign: "top",
   });
+  return transform ? `<g${transform}>${textEl}</g>` : textEl;
 }
 
 function ensureArrowMarker(

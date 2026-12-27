@@ -6,7 +6,7 @@ import {
   toggleSelectionId,
 } from "@mirro/canvas-engine";
 import type { BoardObject, ConnectorObject, Point } from "@mirro/canvas-engine";
-import type { DragPreviewState, ResizePreviewState } from "./interaction-state.js";
+import type { DragPreviewState, ResizePreviewState, RotatePreviewState } from "./interaction-state.js";
 
 export type DragPointerUpOutcome =
   | { kind: "move"; objectIds: readonly string[]; delta: Point }
@@ -23,8 +23,9 @@ export function applyTransientPreviews(
   objects: readonly BoardObject[],
   dragPreview: DragPreviewState | null,
   resizePreview: ResizePreviewState | null,
+  rotatePreview: RotatePreviewState | null = null,
 ): readonly BoardObject[] {
-  if ((!dragPreview || !dragPreview.hasMoved) && !resizePreview) {
+  if ((!dragPreview || !dragPreview.hasMoved) && !resizePreview && !rotatePreview) {
     return objects;
   }
 
@@ -34,8 +35,17 @@ export function applyTransientPreviews(
     draggedSet && draggedSet.size > 0 ? buildObjectsByIdMap(objects) : null;
 
   let anyChanged = false;
-  // Pass 1: apply box drag/resize and connector endpoint resize previews.
+  // Pass 1: apply box drag/resize, rotation, and connector endpoint resize previews.
   const staged = objects.map((object) => {
+    if (rotatePreview && rotatePreview.objectId === object.id && object.type !== "connector" && object.type !== "frame") {
+      affectedNonConnectorIds.add(object.id);
+      anyChanged = true;
+      return {
+        ...object,
+        rotation: rotatePreview.currentRotation,
+      };
+    }
+
     if (resizePreview?.kind === "box" && resizePreview.objectId === object.id) {
       if (object.type !== "connector") {
         affectedNonConnectorIds.add(object.id);

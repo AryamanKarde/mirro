@@ -67,6 +67,15 @@ export interface ConnectorResizePreviewState {
 
 export type ResizePreviewState = BoxResizePreviewState | ConnectorResizePreviewState;
 
+export interface RotatePreviewState {
+  readonly pointerId: number;
+  readonly objectId: string;
+  readonly centerWorld: Point;
+  readonly initialRotation: number;
+  readonly startPointerAngleDeg: number;
+  readonly currentRotation: number;
+}
+
 export interface MarqueePreviewState {
   readonly pointerId: number;
   readonly startScreen: Point;
@@ -77,21 +86,22 @@ export interface MarqueePreviewState {
   readonly hasMoved: boolean;
 }
 
-export function getResizeCursor(handle: ResizeHandle): string {
-  switch (handle) {
-    case "nw":
-    case "se":
-      return "nwse-resize";
-    case "ne":
-    case "sw":
-      return "nesw-resize";
-    case "n":
-    case "s":
-      return "ns-resize";
-    case "e":
-    case "w":
-      return "ew-resize";
-  }
+export function getResizeCursor(handle: ResizeHandle, rotationDeg = 0): string {
+  const baseAngleMap: Readonly<Record<ResizeHandle, number>> = {
+    n: 0,
+    ne: 45,
+    e: 90,
+    se: 135,
+    s: 180,
+    sw: 225,
+    w: 270,
+    nw: 315,
+  };
+  const snapped = ((((baseAngleMap[handle] + rotationDeg) % 180) + 180) % 180);
+  if (snapped < 22.5 || snapped >= 157.5) return "ns-resize";
+  if (snapped < 67.5) return "nesw-resize";
+  if (snapped < 112.5) return "ew-resize";
+  return "nwse-resize";
 }
 
 function deepCloneObject(object: BoardObject): BoardObject {

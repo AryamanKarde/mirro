@@ -509,6 +509,101 @@ body,
   background-color: var(--accent-soft);
 }
 
+.rotate-handle-stem {
+  position: absolute;
+  left: 50%;
+  top: -24px;
+  width: 1.5px;
+  height: 24px;
+  transform: translateX(-50%);
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.rotate-handle {
+  position: absolute;
+  left: 50%;
+  top: -28px;
+  width: 20px;
+  height: 20px;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+
+.rotate-handle.is-active {
+  cursor: grabbing;
+}
+
+.rotate-handle-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--accent);
+  background-color: var(--surface);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.16);
+  transition: transform 100ms ease, background-color 100ms ease;
+}
+
+.rotate-handle:hover .rotate-handle-dot,
+.rotate-handle.is-active .rotate-handle-dot {
+  transform: scale(1.2);
+  background-color: var(--accent-soft);
+}
+
+.rotation-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rotation-trigger svg {
+  width: 13px;
+  height: 13px;
+}
+
+.rotation-popover {
+  padding: 6px;
+  min-width: 184px;
+}
+
+.rotation-popover-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rotation-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  padding: 0 6px;
+  height: 26px;
+}
+
+.rotation-input {
+  width: 48px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rotation-unit {
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
 .resize-dimension-badge {
   position: absolute;
   transform: translateX(-50%);

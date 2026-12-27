@@ -9,6 +9,12 @@ import {
   createTextObject,
   createConnector,
 } from "./object-factory.js";
+import {
+  computeRotationAngleDegrees,
+  normalizeRotationDegrees,
+  rotatePoint,
+  snapRotationDegrees,
+} from "./object-interactions.js";
 import { safeDeserializeBoardSnapshot } from "./serialization.js";
 import { BOARD_TEMPLATES, buildTemplateObjects } from "./templates.js";
 
@@ -202,5 +208,48 @@ describe("hardened JSON import validation", () => {
         "DANGLING_CONNECTOR_TARGET",
       ]);
     }
+  });
+});
+
+describe("rotation helpers and SVG export", () => {
+  it("normalizes, snaps, and computes rotation angles accurately", () => {
+    expect(normalizeRotationDegrees(0)).toBe(0);
+    expect(normalizeRotationDegrees(-0)).toBe(0);
+    expect(normalizeRotationDegrees(360)).toBe(0);
+    expect(normalizeRotationDegrees(190)).toBe(-170);
+    expect(normalizeRotationDegrees(-190)).toBe(170);
+    expect(normalizeRotationDegrees(-180)).toBe(180);
+
+    expect(snapRotationDegrees(1.2, { magneticThreshold: 1.5 })).toBe(0);
+    expect(snapRotationDegrees(88.8, { magneticThreshold: 1.5 })).toBe(90);
+    expect(snapRotationDegrees(22, { step: 15 })).toBe(15);
+    expect(snapRotationDegrees(23, { step: 15 })).toBe(30);
+
+    expect(computeRotationAngleDegrees({ x: 50, y: 50 }, { x: 50, y: 0 })).toBe(0);
+    expect(computeRotationAngleDegrees({ x: 50, y: 50 }, { x: 100, y: 50 })).toBe(90);
+    expect(computeRotationAngleDegrees({ x: 50, y: 50 }, { x: 50, y: 100 })).toBe(180);
+    expect(computeRotationAngleDegrees({ x: 50, y: 50 }, { x: 0, y: 50 })).toBe(-90);
+
+    const rotatedVec = rotatePoint({ x: 10, y: 0 }, Math.PI / 2);
+    expect(rotatedVec.x).toBeCloseTo(0, 5);
+    expect(rotatedVec.y).toBeCloseTo(10, 5);
+  });
+
+  it("exports SVG rotate transforms for rotated shapes and text objects", () => {
+    const ctx = { now: () => TS, updatedBy: "tester" };
+    const shape = {
+      ...createShape({ id: "rs1", shapeKind: "rectangle", x: 10, y: 20, width: 100, height: 60 }, ctx),
+      rotation: 30,
+    };
+    const text = {
+      ...createTextObject({ id: "rt1", x: 200, y: 40, width: 120, height: 30, text: "Tilted" }, ctx),
+      rotation: -15,
+    };
+    expect(() => BoardObjectSchema.parse(shape)).not.toThrow();
+    expect(() => BoardObjectSchema.parse(text)).not.toThrow();
+
+    const exported = exportBoardToSvg([shape, text], { scope: "board" });
+    expect(exported.svg).toContain('transform="rotate(30 60 50)"');
+    expect(exported.svg).toContain('transform="rotate(-15 260 55)"');
   });
 });

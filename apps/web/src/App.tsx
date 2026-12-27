@@ -128,6 +128,7 @@ const COALESCEABLE_STYLE_KEYS = new Set([
   "color",
   "strokeWidth",
   "fontSize",
+  "rotation",
 ]);
 
 function getInitialMiniMapOpen(): boolean {
@@ -147,6 +148,9 @@ function getPatchHistoryMeta(patch: BoardObjectPatch): {
   }
   if (keys.length === 1 && keys[0] === "text") {
     return { label: "Edit text" };
+  }
+  if (keys.length === 1 && keys[0] === "rotation") {
+    return { label: "Rotate object", coalesceKey: "rotation" };
   }
   if (keys.length > 0 && keys.every((key) => COALESCEABLE_STYLE_KEYS.has(key))) {
     return { label: "Update style", coalesceKey: `style:${[...keys].sort().join(",")}` };

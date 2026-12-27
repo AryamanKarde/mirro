@@ -91,6 +91,7 @@ function TextNodeComponent({ data }: NodeProps<Node<TextNodeData, "text">>) {
       style={{
         width: object.width,
         minHeight: object.height,
+        transform: object.rotation ? `rotate(${object.rotation}deg)` : undefined,
         ...textStyle,
       }}
       onPointerDown={(event) => {
