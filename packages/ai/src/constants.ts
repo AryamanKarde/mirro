@@ -7,7 +7,11 @@ export const AI_CANCEL_CHANNEL = "mirro:ai-cancel";
 export const DEFAULT_AI_MODEL = "gpt-4o-mini";
 export const DEFAULT_AI_MAX_ATTEMPTS = 3;
 export const DEFAULT_AI_BACKOFF_DELAY_MS = 1500;
-export const DEFAULT_AI_REQUEST_TIMEOUT_MS = 45_000;
+export const DEFAULT_AI_REQUEST_TIMEOUT_MS = 60_000;
+export const DEFAULT_AI_MAX_OUTPUT_TOKENS_CAP = 16_384;
+
+export const AiReasoningEffortSchema = z.enum(["minimal", "low", "medium", "high"]);
+export type AiReasoningEffort = z.infer<typeof AiReasoningEffortSchema>;
 
 export const AI_JOB_NAMES = {
   ping: "ai:ping",

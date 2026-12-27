@@ -5,11 +5,14 @@ import {
   AiCancelEventSchema,
   AiJobQueuePayloadSchema,
   AiPingJobPayloadSchema,
+  AiReasoningEffortSchema,
+  DEFAULT_AI_MAX_OUTPUT_TOKENS_CAP,
   DEFAULT_AI_MODEL,
   DEFAULT_AI_QUEUE_NAME,
   DEFAULT_AI_REQUEST_TIMEOUT_MS,
   OpenAiStructuredProvider,
   executeAiJob,
+  type AiProviderDiagnosticEvent,
 } from "@mirro/ai";
 import { createPrismaClient } from "@mirro/database";
 import { Queue, UnrecoverableError, Worker, type Job } from "bullmq";
@@ -27,11 +30,26 @@ const concurrency = Math.max(1, Number(process.env.AI_WORKER_CONCURRENCY ?? 2));
 const model = process.env.OPENAI_MODEL ?? DEFAULT_AI_MODEL;
 const baseURL = process.env.OPENAI_BASE_URL?.trim() || undefined;
 const timeoutMs = Number(process.env.AI_REQUEST_TIMEOUT_MS ?? DEFAULT_AI_REQUEST_TIMEOUT_MS);
+const maxOutputTokensCap = Number(
+  process.env.AI_MAX_OUTPUT_TOKENS_CAP ?? DEFAULT_AI_MAX_OUTPUT_TOKENS_CAP,
+);
+const parsedReasoningEffort = process.env.AI_REASONING_EFFORT?.trim()
+  ? AiReasoningEffortSchema.safeParse(process.env.AI_REASONING_EFFORT.trim().toLowerCase())
+  : null;
+if (parsedReasoningEffort && !parsedReasoningEffort.success) {
+  console.warn(
+    `[ai-worker] Ignoring invalid AI_REASONING_EFFORT="${process.env.AI_REASONING_EFFORT}". Expected: minimal | low | medium | high.`,
+  );
+}
 const databaseUrl = process.env.DATABASE_URL;
 
 if (!databaseUrl) {
   console.error("[ai-worker] DATABASE_URL is required to run the AI worker.");
   process.exit(1);
+}
+
+function formatDiagnostic(event: AiProviderDiagnosticEvent): string {
+  return JSON.stringify(event);
 }
 
 const prisma = createPrismaClient(databaseUrl);
@@ -41,6 +59,18 @@ const provider = new OpenAiStructuredProvider({
   baseURL,
   model,
   timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_AI_REQUEST_TIMEOUT_MS,
+  maxOutputTokensCap:
+    Number.isFinite(maxOutputTokensCap) && maxOutputTokensCap > 0
+      ? maxOutputTokensCap
+      : DEFAULT_AI_MAX_OUTPUT_TOKENS_CAP,
+  ...(parsedReasoningEffort?.success ? { reasoningEffort: parsedReasoningEffort.data } : {}),
+  onDiagnostic: (event) => {
+    if (event.phase === "failed" || event.phase === "truncated") {
+      console.warn(`[ai-worker] diagnostic ${formatDiagnostic(event)}`);
+    } else if (event.phase === "fallback" || event.phase === "repair") {
+      console.info(`[ai-worker] diagnostic ${formatDiagnostic(event)}`);
+    }
+  },
 });
 
 const connection = new Redis(redisUrl, {
@@ -140,8 +170,16 @@ const worker = new Worker(
 );
 
 worker.on("ready", () => {
+  let baseOrigin = "https://api.openai.com";
+  if (baseURL) {
+    try {
+      baseOrigin = new URL(baseURL).origin;
+    } catch {
+      baseOrigin = "custom-base-url";
+    }
+  }
   console.log(
-    `[ai-worker] Listening on queue "${queueName}" (concurrency=${concurrency}, model=${model})`,
+    `[ai-worker] Listening on queue "${queueName}" (concurrency=${concurrency}, model=${model}, provider=${baseOrigin}, apiKeyConfigured=${Boolean(process.env.OPENAI_API_KEY?.trim())})`,
   );
 });
 

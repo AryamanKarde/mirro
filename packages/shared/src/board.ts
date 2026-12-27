@@ -116,6 +116,7 @@ export const ConnectorObjectSchema = BaseBoardObjectSchema.extend({
   startAnchor: ConnectorAnchorSchema.optional(),
   endAnchor: ConnectorAnchorSchema.optional(),
   routeType: ConnectorRouteTypeSchema.optional(),
+  label: z.string().optional(),
 });
 export type ConnectorObject = z.infer<typeof ConnectorObjectSchema>;
 

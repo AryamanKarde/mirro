@@ -2,6 +2,7 @@ import type { MutationSource } from "@mirro/crdt";
 
 export * from "./constants.js";
 export * from "./context-sanitizer.js";
+export * from "./output-normalizer.js";
 export * from "./prompts.js";
 export * from "./validation.js";
 export * from "./provider.js";

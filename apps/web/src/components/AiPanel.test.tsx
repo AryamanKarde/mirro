@@ -145,4 +145,33 @@ describe("AiPanel", () => {
 
     expect(html).toContain("Open cloud boards");
   });
+
+  it("renders errorCode badge alongside errorMessage on failed AI jobs", () => {
+    const failedJob: AiJobSummary = {
+      ...completedClusterJob,
+      status: "FAILED",
+      decision: "NONE",
+      result: null,
+      errorCode: "AI_OUTPUT_TRUNCATED",
+      errorMessage: "The AI model hit its output token limit before finishing the response.",
+    };
+
+    const html = renderToStaticMarkup(
+      <AiPanel
+        isOpen
+        isServerBoard
+        canGenerate
+        canApply
+        selectedObjectIds={[]}
+        controller={makeController({
+          jobs: [failedJob],
+          selectedJob: failedJob,
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(html).toContain("AI_OUTPUT_TRUNCATED");
+    expect(html).toContain("output token limit");
+  });
 });

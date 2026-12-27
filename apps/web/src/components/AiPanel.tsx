@@ -342,7 +342,12 @@ export function AiPanel({
 
                   {inspectedJob.status === "FAILED" && (
                     <div className="ai-alert is-error">
-                      <span>{inspectedJob.errorMessage ?? "AI job failed."}</span>
+                      <span>
+                        {inspectedJob.errorCode && (
+                          <code className="ai-error-code">{inspectedJob.errorCode}</code>
+                        )}{" "}
+                        {inspectedJob.errorMessage ?? "AI job failed."}
+                      </span>
                       {canGenerate && (
                         <button
                           type="button"
