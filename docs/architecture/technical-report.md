@@ -81,7 +81,7 @@ All authorization is enforced **server-side** via `@mirro/permissions` and `Auth
 Key security guarantees:
 - **RESTRICTED boards** block workspace `EDITOR`/`COMMENTER`/`VIEWER` members and anonymous share links unless an explicit `BoardAccessGrant` exists (`OWNER`/`ADMIN` retain override).
 - **Live enforcement:** WebSocket mutations re-verify live DB authorization before accepting updates and immediately disconnect or downgrade on `AccessRevocationEvent` (`board_deleted`, `share_link_revoked`, `session_revoked`, `board_access_mode_changed`, `board_archive_changed`, `board_moved`, role/grant changes).
-- **Evaluation API:** `POST /api/eval/session` is mounted only when `ENABLE_EVAL_API=true` and `apps/api/src/config/env.ts` refuses to start if `ENABLE_EVAL_API=true` in `NODE_ENV=production`.
+- **Evaluation API:** `POST /api/eval/session`, `GET/POST /api/boards/:boardId/objects`, and `PATCH /api/boards/:boardId/objects/:id` are mounted only when `ENABLE_EVAL_API=true`, and `apps/api/src/config/env.ts` refuses to start if `ENABLE_EVAL_API=true` in `NODE_ENV=production`.
 
 ---
 
@@ -94,7 +94,7 @@ All error responses use `{ error: { code, message, details? } }`. Responses incl
 - **Templates:** `GET /api/templates`, `POST /api/boards/:boardId/template` (`{ templateId, mode: "append"|"replace", offsetX, offsetY }`).
 - **Workspaces & Boards:** `GET/POST /api/workspaces`, `PATCH/DELETE /api/workspaces/:workspaceId`, `GET/POST /api/workspaces/:workspaceId/boards` (accepts `templateId`, `search`, `archived`, `favorite`, `recent`, `sort`), `GET /api/boards`, `POST /api/boards/:boardId/duplicate`, `/archive`, `/restore`, `/move`, `/visit`, `PUT/DELETE /api/boards/:boardId/favorite`.
 - **Documents, Versions & Exports:** `GET/PUT /api/boards/:boardId/document`, `GET/POST /api/boards/:boardId/versions`, `POST /api/boards/:boardId/versions/:versionId/restore`, `GET /api/boards/:boardId/export?format=svg|json&selectedIds=...`.
-- **Evaluation / Simple Object REST Contract:** `GET/POST /api/boards/:boardId/objects`, `PATCH /api/boards/:boardId/objects/:id` (always mounted, CRDT-backed). `POST /api/eval/session` (flag-gated, disabled in production).
+- **Evaluation / Simple Object REST Contract:** `POST /api/eval/session`, `GET/POST /api/boards/:boardId/objects`, `PATCH /api/boards/:boardId/objects/:id` (flag-gated behind `ENABLE_EVAL_API=true`, CRDT-backed, disabled in production).
 - **Collaboration & AI:** `/api/boards/:boardId/ws-ticket`, `/access`, `/collaborators`, `/grants`, `/invitations`, `/share-links`, `/comments`, `/activity`, `/ai/jobs`, `/api/notifications`.
 
 ---

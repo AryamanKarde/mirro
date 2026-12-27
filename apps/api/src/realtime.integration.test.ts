@@ -560,13 +560,18 @@ describe("Mirro Real-Time Collaboration (single-port HTTP + WS + Yjs + PostgreSQ
       return !states.some((s) => s.user?.id === bob.user.id);
     });
 
-    // WS edits are immediately reflected in REST GET /api/boards/:boardId/objects
-    const restObjects = await request(`http://127.0.0.1:${port}`)
-      .get(`/api/boards/${boardId}/objects`)
+    // WS edits are immediately reflected in REST GET /api/boards/:boardId/document
+    const restDocument = await request(`http://127.0.0.1:${port}`)
+      .get(`/api/boards/${boardId}/document`)
       .set("Authorization", `Bearer ${alice.accessToken}`);
-    expect(restObjects.status).toBe(200);
-    expect(restObjects.body.objects).toHaveLength(1);
-    expect(restObjects.body.objects[0]).toMatchObject({ id: "a-1", x: 150, y: 75, text: "Hi world!" });
+    expect(restDocument.status).toBe(200);
+    expect(restDocument.body.objects).toHaveLength(1);
+    expect(restDocument.body.objects[0]).toMatchObject({
+      id: "a-1",
+      x: 150,
+      y: 75,
+      text: "Hi world!",
+    });
 
     await peerA.close();
   });
@@ -598,23 +603,27 @@ describe("Mirro Real-Time Collaboration (single-port HTTP + WS + Yjs + PostgreSQ
     const errMsg = await viewerPeer.waitForMeta((m) => m.type === "error");
     expect(errMsg).toMatchObject({ type: "error", code: "READ_ONLY" });
 
-    // Owner creates object via REST API -> viewer receives it live via WS
+    // Owner creates object via REST document API -> viewer receives it live via WS
+    const createdId = "rest-created-note";
+    const restSticky = makeSticky(createdId, "From REST", 10, 20, 0);
     const restCreate = await request(`http://127.0.0.1:${port}`)
-      .post(`/api/boards/${boardId}/objects`)
+      .put(`/api/boards/${boardId}/document`)
       .set("Authorization", `Bearer ${owner.accessToken}`)
-      .send({ type: "sticky", x: 10, y: 20, w: 120, h: 100, text: "From REST" });
-    expect(restCreate.status).toBe(201);
-    const createdId = restCreate.body.id as string;
+      .send({ objects: [restSticky] });
+    expect(restCreate.status).toBe(200);
 
     await waitForCondition(
       () => getBoardObjectFromDoc(viewerPeer.doc, createdId) !== undefined,
     );
 
-    // Owner patches via REST -> viewer receives patch live
+    // Owner updates via REST document API -> viewer receives patch live
     const restPatch = await request(`http://127.0.0.1:${port}`)
-      .patch(`/api/boards/${boardId}/objects/${createdId}`)
+      .put(`/api/boards/${boardId}/document`)
       .set("Authorization", `Bearer ${owner.accessToken}`)
-      .send({ x: 333, text: "Patched REST" });
+      .send({
+        expectedVersion: restCreate.body.version,
+        objects: [{ ...restSticky, x: 333, text: "Patched REST" }],
+      });
     expect(restPatch.status).toBe(200);
 
     await waitForCondition(() => {
@@ -624,7 +633,7 @@ describe("Mirro Real-Time Collaboration (single-port HTTP + WS + Yjs + PostgreSQ
 
     // Verify viewer's illegal object was never persisted
     const persisted = await request(`http://127.0.0.1:${port}`)
-      .get(`/api/boards/${boardId}/objects`)
+      .get(`/api/boards/${boardId}/document`)
       .set("Authorization", `Bearer ${owner.accessToken}`);
     expect(persisted.body.objects.map((o: { id: string }) => o.id)).toEqual([createdId]);
 

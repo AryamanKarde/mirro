@@ -220,11 +220,26 @@ async function main() {
       createStickyNote({ id: "offline-note", x: 500, y: 500, text: "Offline edit" }),
       "browser",
     );
+    const beforeOfflineRes = await request(baseUrl)
+      .get(`/api/boards/${boardId}/document`)
+      .set("Authorization", `Bearer ${token}`);
+    const serverOfflineId = "server-offline-note";
     const serverOfflineRes = await request(baseUrl)
-      .post(`/api/boards/${boardId}/objects`)
+      .put(`/api/boards/${boardId}/document`)
       .set("Authorization", `Bearer ${token}`)
-      .send({ type: "sticky", x: 600, y: 600, w: 180, h: 120, text: "Server while offline" });
-    expectIdPresent(serverOfflineRes.body.id);
+      .send({
+        expectedVersion: beforeOfflineRes.body.version,
+        objects: [
+          ...beforeOfflineRes.body.objects,
+          createStickyNote({
+            id: serverOfflineId,
+            x: 600,
+            y: 600,
+            text: "Server while offline",
+          }),
+        ],
+      });
+    expectIdPresent(serverOfflineRes.status === 200 ? serverOfflineId : undefined);
 
     const tRecon = await request(baseUrl)
       .post(`/api/boards/${boardId}/ws-ticket`)
@@ -250,7 +265,7 @@ async function main() {
     let afterReconIds = new Set(afterReconRes.body.objects.map((o: { id: string }) => o.id));
     while (
       performance.now() - reconWaitStart < 5_000 &&
-      !(afterReconIds.has("offline-note") && afterReconIds.has(serverOfflineRes.body.id))
+      !(afterReconIds.has("offline-note") && afterReconIds.has(serverOfflineId))
     ) {
       await new Promise((r) => setTimeout(r, 150));
       afterReconRes = await request(baseUrl)
@@ -260,7 +275,7 @@ async function main() {
     }
     wsRecon.close();
     const offlineMerged =
-      afterReconIds.has("offline-note") && afterReconIds.has(serverOfflineRes.body.id);
+      afterReconIds.has("offline-note") && afterReconIds.has(serverOfflineId);
 
     // 4. Snapshot generation & restoration latency on 2,000-object persisted board
     const snapBoardRes = await request(baseUrl)

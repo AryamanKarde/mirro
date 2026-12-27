@@ -89,14 +89,23 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
     };
   }
 
-  it("1. gates ONLY POST /api/eval/session behind ENABLE_EVAL_API=true while object endpoints remain mounted", async () => {
-    // Disabled by default -> 404 on POST /api/eval/session
+  it("1. gates POST /api/eval/session and /api/boards/:boardId/objects behind ENABLE_EVAL_API=true", async () => {
+    // Disabled by default -> 404 on all evaluation endpoints
     const disabledRes = await request(appEvalDisabled).post("/api/eval/session");
     expect(disabledRes.status).toBe(404);
 
-    // Object endpoints remain mounted and enforce auth (401 without token, NOT 404)
-    const unauthObjects = await request(appEvalDisabled).get("/api/boards/any-board-id/objects");
-    expect(unauthObjects.status).toBe(401);
+    const disabledGetObjects = await request(appEvalDisabled).get("/api/boards/any-board-id/objects");
+    expect(disabledGetObjects.status).toBe(404);
+
+    const disabledPostObjects = await request(appEvalDisabled)
+      .post("/api/boards/any-board-id/objects")
+      .send({ type: "sticky", x: 0, y: 0, w: 100, h: 80, text: "Denied" });
+    expect(disabledPostObjects.status).toBe(404);
+
+    const disabledPatchObjects = await request(appEvalDisabled)
+      .patch("/api/boards/any-board-id/objects/any-id")
+      .send({ text: "Denied" });
+    expect(disabledPatchObjects.status).toBe(404);
 
     // Enabled -> creates isolated session with exact keys
     const enabledRes = await request(appEvalEnabled).post("/api/eval/session");
@@ -171,8 +180,8 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
       text: "Updated sticky",
     });
 
-    // Verify exact GET response shape across disabled app too!
-    const getRes = await request(appEvalDisabled)
+    // Verify exact GET response shape when eval API is enabled
+    const getRes = await request(appEvalEnabled)
       .get(`/api/boards/${board_id}/objects`)
       .set(authHeader(commenter_token));
     expect(getRes.status).toBe(200);
@@ -245,7 +254,7 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
     expect(searchRes.body.boards[0].id).toBe(alphaId);
 
     // Add an object, create snapshot v2, modify, restore v2 as a new forward version
-    const obj1 = await request(appEvalDisabled)
+    const obj1 = await request(appEvalEnabled)
       .post(`/api/boards/${alphaId}/objects`)
       .set(authHeader(owner.token))
       .send({ type: "sticky", x: 10, y: 10, w: 120, h: 100, text: "V2 Note" });
@@ -261,7 +270,7 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
     const checkpointId = snapRes.body.version.id as string;
 
     // Modify object after snapshot
-    await request(appEvalDisabled)
+    await request(appEvalEnabled)
       .patch(`/api/boards/${alphaId}/objects/${obj1.body.id}`)
       .set(authHeader(owner.token))
       .send({ text: "Modified Later" });
@@ -273,7 +282,7 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
     expect(restoreRes.status).toBe(200);
     expect(restoreRes.body.documentVersion).toBeGreaterThan(snapRes.body.version.version);
 
-    const afterRestore = await request(appEvalDisabled)
+    const afterRestore = await request(appEvalEnabled)
       .get(`/api/boards/${alphaId}/objects`)
       .set(authHeader(owner.token));
     expect(afterRestore.body.objects[0].text).toBe("V2 Note");
@@ -293,18 +302,18 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
     expect(dupRes.status).toBe(201);
     const dupId = dupRes.body.board.id as string;
 
-    const dupObjGet = await request(appEvalDisabled)
+    const dupObjGet = await request(appEvalEnabled)
       .get(`/api/boards/${dupId}/objects`)
       .set(authHeader(owner.token));
     expect(dupObjGet.body.objects).toHaveLength(1);
     expect(dupObjGet.body.objects[0].text).toBe("V2 Note");
 
     // Mutate duplicate, verify original unchanged
-    await request(appEvalDisabled)
+    await request(appEvalEnabled)
       .patch(`/api/boards/${dupId}/objects/${obj1.body.id}`)
       .set(authHeader(owner.token))
       .send({ text: "Only In Copy" });
-    const origCheck = await request(appEvalDisabled)
+    const origCheck = await request(appEvalEnabled)
       .get(`/api/boards/${alphaId}/objects`)
       .set(authHeader(owner.token));
     expect(origCheck.body.objects[0].text).toBe("V2 Note");
@@ -316,7 +325,7 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
     expect(archiveRes.status).toBe(200);
     expect(archiveRes.body.board.archivedAt).not.toBeNull();
 
-    const blockedMutation = await request(appEvalDisabled)
+    const blockedMutation = await request(appEvalEnabled)
       .post(`/api/boards/${alphaId}/objects`)
       .set(authHeader(owner.token))
       .send({ type: "text", x: 0, y: 0, w: 100, h: 40, text: "Blocked" });
@@ -335,7 +344,7 @@ describe("Mirro Phase 8 API integration (Boards + Persistence + Eval API)", () =
     expect(unarchiveRes.status).toBe(200);
     expect(unarchiveRes.body.board.archivedAt).toBeNull();
 
-    const allowedMutation = await request(appEvalDisabled)
+    const allowedMutation = await request(appEvalEnabled)
       .post(`/api/boards/${alphaId}/objects`)
       .set(authHeader(owner.token))
       .send({ type: "text", x: 0, y: 0, w: 100, h: 40, text: "Allowed Again" });

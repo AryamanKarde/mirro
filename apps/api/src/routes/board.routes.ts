@@ -7,7 +7,6 @@ import {
   CreateBoardGrantRequestSchema,
   CreateBoardInvitationRequestSchema,
   CreateBoardVersionRequestSchema,
-  CreateEvalObjectRequestSchema,
   CreateShareLinkRequestSchema,
   DuplicateBoardRequestSchema,
   MoveBoardRequestSchema,
@@ -16,7 +15,6 @@ import {
   UpdateBoardAccessRequestSchema,
   UpdateBoardGrantRolesRequestSchema,
   UpdateBoardMetadataRequestSchema,
-  UpdateEvalObjectRequestSchema,
   type ActivityListQuery,
   type BoardListQuery,
   type PaginationQuery,
@@ -63,11 +61,6 @@ const BoardInvitationParamsSchema = z.object({
 const BoardVersionParamsSchema = z.object({
   boardId: z.string().min(1),
   versionId: z.string().min(1),
-});
-
-const BoardObjectParamsSchema = z.object({
-  boardId: z.string().min(1),
-  id: z.string().min(1),
 });
 
 const ExportBoardQuerySchema = z.object({
@@ -477,65 +470,6 @@ export function createBoardRouter(deps: BoardRouterDeps): Router {
           String(req.params.versionId),
         );
         res.status(200).json(result);
-      } catch (error) {
-        next(error);
-      }
-    },
-  );
-
-  // ---- Always-mounted board object REST API (exact contract, CRDT-backed) ----
-
-  router.get(
-    "/:boardId/objects",
-    requireBoardPrincipal,
-    validateRequest({ params: BoardParamsSchema }),
-    async (req, res, next) => {
-      try {
-        const principal = getBoardPrincipal(req);
-        const payload = await boardDocumentService.listObjects(
-          principal,
-          String(req.params.boardId),
-        );
-        res.status(200).json(payload);
-      } catch (error) {
-        next(error);
-      }
-    },
-  );
-
-  router.post(
-    "/:boardId/objects",
-    requireBoardPrincipal,
-    validateRequest({ params: BoardParamsSchema, body: CreateEvalObjectRequestSchema }),
-    async (req, res, next) => {
-      try {
-        const principal = getBoardPrincipal(req);
-        const created = await boardDocumentService.createObject(
-          principal,
-          String(req.params.boardId),
-          req.body,
-        );
-        res.status(201).json(created);
-      } catch (error) {
-        next(error);
-      }
-    },
-  );
-
-  router.patch(
-    "/:boardId/objects/:id",
-    requireBoardPrincipal,
-    validateRequest({ params: BoardObjectParamsSchema, body: UpdateEvalObjectRequestSchema }),
-    async (req, res, next) => {
-      try {
-        const principal = getBoardPrincipal(req);
-        const updated = await boardDocumentService.updateObject(
-          principal,
-          String(req.params.boardId),
-          String(req.params.id),
-          req.body,
-        );
-        res.status(200).json(updated);
       } catch (error) {
         next(error);
       }

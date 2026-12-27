@@ -168,18 +168,41 @@ describe("Production features, templates, exports, org, readiness & WS hardening
     expect(dupRes.status).toBe(201);
     const dupId = dupRes.body.board.id as string;
 
-    // Mutate duplicate & confirm original is untouched
-    const addObj = await request(baseUrl)
-      .post(`/api/boards/${dupId}/objects`)
+    // Mutate duplicate via document API & confirm original is untouched
+    const dupDocBefore = await request(baseUrl)
+      .get(`/api/boards/${dupId}/document`)
+      .set(bearer(owner.token));
+    expect(dupDocBefore.status).toBe(200);
+    const saveDup = await request(baseUrl)
+      .put(`/api/boards/${dupId}/document`)
       .set(bearer(owner.token))
-      .send({ type: "sticky", x: 10, y: 10, w: 180, h: 120, text: "Only in copy" });
-    expect(addObj.status).toBe(201);
+      .send({
+        expectedVersion: dupDocBefore.body.version,
+        objects: [
+          ...dupDocBefore.body.objects,
+          {
+            id: "dup-only-sticky",
+            type: "sticky_note",
+            x: 10,
+            y: 10,
+            width: 180,
+            height: 120,
+            zIndex: dupDocBefore.body.objects.length,
+            text: "Only in copy",
+            backgroundColor: "#fef08a",
+            textColor: "#1e293b",
+            updatedAt: new Date().toISOString(),
+            updatedBy: owner.user.id,
+          },
+        ],
+      });
+    expect(saveDup.status).toBe(200);
 
     const origObjs = await request(baseUrl)
-      .get(`/api/boards/${boardId}/objects`)
+      .get(`/api/boards/${boardId}/document`)
       .set(bearer(owner.token));
     const dupObjs = await request(baseUrl)
-      .get(`/api/boards/${dupId}/objects`)
+      .get(`/api/boards/${dupId}/document`)
       .set(bearer(owner.token));
     expect(dupObjs.body.objects.length).toBe(origObjs.body.objects.length + 1);
 

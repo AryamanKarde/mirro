@@ -21,7 +21,7 @@ import {
 } from "./middleware/rate-limit.js";
 import { createAuthRouter } from "./routes/auth.routes.js";
 import { createBoardRouter } from "./routes/board.routes.js";
-import { createEvalRouter } from "./routes/eval.routes.js";
+import { createEvalBoardObjectsRouter, createEvalRouter } from "./routes/eval.routes.js";
 import { createInvitationRouter } from "./routes/invitation.routes.js";
 import { createNotificationRouter } from "./routes/notification.routes.js";
 import { createRolesRouter } from "./routes/roles.routes.js";
@@ -137,11 +137,6 @@ export function createApp(deps: CreateAppDeps): Express {
     authz,
     notificationService,
     activityService,
-  });
-  const evalService = new EvalService({
-    prisma,
-    config,
-    boardDocumentService,
   });
   const aiQueue = deps.aiQueue ?? createAiJobQueue(config.redisUrl, config.aiQueueName);
   const aiJobService = new AiJobService({
@@ -343,10 +338,21 @@ export function createApp(deps: CreateAppDeps): Express {
     }),
   );
 
-  // Only POST /api/eval/session is gated behind ENABLE_EVAL_API=true.
-  // Board object REST endpoints (/api/boards/:boardId/objects) are always mounted.
+  // Evaluation endpoints are mounted ONLY when ENABLE_EVAL_API=true.
   if (config.enableEvalApi) {
+    const evalService = new EvalService({
+      prisma,
+      config,
+      boardDocumentService,
+    });
     app.use("/api/eval", createEvalRouter({ evalService }));
+    app.use(
+      "/api/boards",
+      createEvalBoardObjectsRouter({
+        boardDocumentService,
+        requireBoardPrincipal,
+      }),
+    );
   }
 
   app.use((_req: Request, res: Response) => {
