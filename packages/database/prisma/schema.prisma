@@ -75,6 +75,7 @@ enum ActivityEventType {
   AI_JOB_CANCELLED
   AI_JOB_APPLIED
   AI_JOB_REJECTED
+  AI_JOB_REVERTED
 }
 
 enum AiJobType {
@@ -100,6 +101,7 @@ enum AiJobDecision {
   PENDING_REVIEW
   APPLIED
   REJECTED
+  REVERTED
 }
 
 model User {
@@ -136,6 +138,7 @@ model User {
   appliedAiJobs                 AiJob[]                   @relation("AiJobAppliedBy")
   rejectedAiJobs                AiJob[]                   @relation("AiJobRejectedBy")
   cancelledAiJobs               AiJob[]                   @relation("AiJobCancelledBy")
+  revertedAiJobs                AiJob[]                   @relation("AiJobRevertedBy")
   boardStates                   UserBoardState[]
 
   @@map("users")
@@ -622,11 +625,17 @@ model AiJob {
   totalTokens         Int?
   errorCode           String?
   errorMessage        String?
-  appliedVersion      Int?
-  appliedObjectIds    String[]      @default([])
-  appliedAt           DateTime?
-  appliedById         String?
-  rejectedAt          DateTime?
+  appliedVersion       Int?
+  appliedObjectIds     String[]      @default([])
+  appliedUndoData      Json?
+  appliedAt            DateTime?
+  appliedById          String?
+  revertedVersion      Int?
+  revertedAt           DateTime?
+  revertedById         String?
+  revertReason         String?
+  revertIdempotencyKey String?
+  rejectedAt           DateTime?
   rejectedById        String?
   rejectionReason     String?
   cancelledAt         DateTime?
@@ -641,6 +650,7 @@ model AiJob {
   appliedBy   User? @relation("AiJobAppliedBy", fields: [appliedById], references: [id], onDelete: SetNull)
   rejectedBy  User? @relation("AiJobRejectedBy", fields: [rejectedById], references: [id], onDelete: SetNull)
   cancelledBy User? @relation("AiJobCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  revertedBy  User? @relation("AiJobRevertedBy", fields: [revertedById], references: [id], onDelete: SetNull)
 
   @@unique([boardId, requestedById, idempotencyKey])
   @@index([boardId, createdAt])

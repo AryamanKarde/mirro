@@ -3,6 +3,7 @@ import {
   ApplyAiJobRequestSchema,
   CreateAiJobRequestSchema,
   RejectAiJobRequestSchema,
+  UndoAiJobRequestSchema,
   type AiJobListQuery,
 } from "@mirro/shared";
 import { Router, type RequestHandler } from "express";
@@ -151,6 +152,28 @@ export function createAiRouter(deps: AiRouterDeps): Router {
           req.body,
         );
         res.status(200).json({ job });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    "/jobs/:jobId/undo",
+    requireAuth,
+    validateRequest({ params: BoardAiJobParamsSchema, body: UndoAiJobRequestSchema }),
+    async (req, res, next) => {
+      try {
+        const auth = getAuthenticatedContext(req);
+        const idempotencyHeader = req.get("Idempotency-Key");
+        const result = await aiJobService.undoJob(
+          auth.user.id,
+          String(req.params.boardId),
+          String(req.params.jobId),
+          req.body,
+          idempotencyHeader,
+        );
+        res.status(200).json(result);
       } catch (error) {
         next(error);
       }

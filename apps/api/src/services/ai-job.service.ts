@@ -1,11 +1,13 @@
-import { applyAiResultToDoc } from "@mirro/ai";
+import { applyAiResultToDoc, revertAiResultInDoc } from "@mirro/ai";
 import { hydrateBoardDoc, listBoardObjectsFromDoc } from "@mirro/crdt";
 import type { Prisma, PrismaClient } from "@mirro/database";
 import {
   AI_JOB_METADATA,
   AiJobResultSchema,
+  AiJobUndoDataSchema,
   AiProposedOperationsSummarySchema,
   type AiJobListQuery,
+  type AiJobRealtimeAction,
   type AiJobSummary,
   type ApplyAiJobRequest,
   type ApplyAiJobResponse,
@@ -13,6 +15,8 @@ import {
   type CritiqueIssue,
   type PaginationMeta,
   type RejectAiJobRequest,
+  type UndoAiJobRequest,
+  type UndoAiJobResponse,
 } from "@mirro/shared";
 import type { ApiConfig } from "../config/env.js";
 import {
@@ -55,7 +59,11 @@ const AI_JOB_SELECT = {
   errorMessage: true,
   appliedVersion: true,
   appliedObjectIds: true,
+  appliedUndoData: true,
   appliedAt: true,
+  revertedVersion: true,
+  revertedAt: true,
+  revertReason: true,
   rejectedAt: true,
   rejectionReason: true,
   cancelledAt: true,
@@ -66,6 +74,7 @@ const AI_JOB_SELECT = {
   requestedById: true,
   requestedBy: { select: { id: true, displayName: true } },
   appliedBy: { select: { id: true, displayName: true } },
+  revertedBy: { select: { id: true, displayName: true } },
   rejectedBy: { select: { id: true, displayName: true } },
 } as const;
 
@@ -92,6 +101,13 @@ function toAiJobSummary(row: AiJobRow, currentBoardVersion: number | null): AiJo
   const parsedOps = row.proposedOperations
     ? AiProposedOperationsSummarySchema.safeParse(row.proposedOperations)
     : null;
+  const parsedUndoData = row.appliedUndoData
+    ? AiJobUndoDataSchema.safeParse(row.appliedUndoData)
+    : null;
+  const canUndo =
+    row.status === "COMPLETED" &&
+    row.decision === "APPLIED" &&
+    Boolean(parsedUndoData?.success);
   const requiresApproval = AI_JOB_METADATA[row.type].requiresApproval;
   const isStale =
     row.status === "COMPLETED" &&
@@ -129,6 +145,11 @@ function toAiJobSummary(row: AiJobRow, currentBoardVersion: number | null): AiJo
     appliedObjectIds: row.appliedObjectIds,
     appliedAt: row.appliedAt ? row.appliedAt.toISOString() : null,
     appliedBy: row.appliedBy ? { id: row.appliedBy.id, displayName: row.appliedBy.displayName } : null,
+    canUndo,
+    revertedVersion: row.revertedVersion,
+    revertedAt: row.revertedAt ? row.revertedAt.toISOString() : null,
+    revertedBy: row.revertedBy ? { id: row.revertedBy.id, displayName: row.revertedBy.displayName } : null,
+    revertReason: row.revertReason,
     rejectedAt: row.rejectedAt ? row.rejectedAt.toISOString() : null,
     rejectedBy: row.rejectedBy ? { id: row.rejectedBy.id, displayName: row.rejectedBy.displayName } : null,
     rejectionReason: row.rejectionReason,
@@ -140,6 +161,16 @@ function toAiJobSummary(row: AiJobRow, currentBoardVersion: number | null): AiJo
   };
 }
 
+export interface BoardAiJobChangeNotifier {
+  onAiJobsChanged(
+    boardId: string,
+    event: {
+      action: AiJobRealtimeAction;
+      jobId: string;
+    },
+  ): Promise<void>;
+}
+
 export interface AiJobServiceDeps {
   prisma: PrismaClient;
   authz: AuthorizationService;
@@ -149,11 +180,12 @@ export interface AiJobServiceDeps {
   config: ApiConfig;
   changeNotifier?: BoardDocumentChangeNotifier;
   commentChangeNotifier?: BoardCommentChangeNotifier;
+  aiJobChangeNotifier?: BoardAiJobChangeNotifier;
 }
 
 /**
  * Orchestrates asynchronous AI job creation, cancellation, inspection,
- * rejection, and CRDT-safe idempotent application with live RBAC enforcement.
+ * rejection, CRDT-safe idempotent application, and collaborative undo with live RBAC enforcement.
  */
 export class AiJobService {
   private readonly prisma: PrismaClient;
@@ -164,6 +196,7 @@ export class AiJobService {
   private readonly config: ApiConfig;
   private readonly changeNotifier: BoardDocumentChangeNotifier | undefined;
   private readonly commentChangeNotifier: BoardCommentChangeNotifier | undefined;
+  private readonly aiJobChangeNotifier: BoardAiJobChangeNotifier | undefined;
 
   constructor(deps: AiJobServiceDeps) {
     this.prisma = deps.prisma;
@@ -174,6 +207,7 @@ export class AiJobService {
     this.config = deps.config;
     this.changeNotifier = deps.changeNotifier;
     this.commentChangeNotifier = deps.commentChangeNotifier;
+    this.aiJobChangeNotifier = deps.aiJobChangeNotifier;
   }
 
   private async getCurrentBoardVersion(boardId: string): Promise<number | null> {
@@ -465,6 +499,12 @@ export class AiJobService {
           "AI_JOB_ALREADY_APPLIED",
         );
       }
+      if (existing.decision === "REVERTED") {
+        throw new ConflictError(
+          "This AI proposal was already applied and undone.",
+          "AI_JOB_ALREADY_REVERTED",
+        );
+      }
       if (existing.decision === "REJECTED") {
         return existing;
       }
@@ -598,6 +638,13 @@ export class AiJobService {
           );
         }
 
+        if (jobRow.decision === "REVERTED") {
+          throw new ConflictError(
+            "This AI proposal was already applied and undone. Re-run it on the latest board state.",
+            "AI_JOB_ALREADY_REVERTED",
+          );
+        }
+
         const parsedResult = AiJobResultSchema.safeParse(jobRow.result);
         if (!parsedResult.success) {
           throw new ConflictError(
@@ -628,10 +675,19 @@ export class AiJobService {
           update: Uint8Array;
           createdObjectIds: string[];
           updatedObjectIds: string[];
+          previousObjects: {
+            id: string;
+            x: number;
+            y: number;
+            parentId: string | null;
+            updatedAt: string;
+            updatedBy: string;
+          }[];
         } = {
           update: new Uint8Array(0),
           createdObjectIds: [],
           updatedObjectIds: [],
+          previousObjects: [],
         };
         let existingObjectIds = new Set<string>();
         try {
@@ -737,6 +793,12 @@ export class AiJobService {
           }
         }
 
+        const undoData = {
+          createdObjectIds: applied.createdObjectIds,
+          previousObjects: applied.previousObjects,
+          createdCommentIds,
+        };
+
         const updatedJob = await tx.aiJob.update({
           where: { id: jobId },
           data: {
@@ -745,6 +807,7 @@ export class AiJobService {
             appliedById: userId,
             appliedVersion: nextVersion,
             appliedObjectIds: [...applied.createdObjectIds, ...applied.updatedObjectIds],
+            appliedUndoData: undoData as unknown as Prisma.InputJsonValue,
             applyIdempotencyKey: applyIdempotencyKey ?? null,
           },
           select: AI_JOB_SELECT,
@@ -801,6 +864,16 @@ export class AiJobService {
           // Realtime fan-out failures must not fail an already-committed AI apply.
         }
       }
+      if (!committed.replayed && this.aiJobChangeNotifier) {
+        try {
+          await this.aiJobChangeNotifier.onAiJobsChanged(boardId, {
+            action: "applied",
+            jobId,
+          });
+        } catch {
+          // Realtime fan-out failures must not fail an already-committed AI apply.
+        }
+      }
 
       return {
         job: toAiJobSummary(committed.job, committed.documentVersion),
@@ -823,5 +896,262 @@ export class AiJobService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Collaboratively reverts a previously applied AI job for any authorized
+   * editor on the board (regardless of who requested or applied it).
+   *
+   * Uses field-level inverse CRDT patches so unrelated edits or concurrent text
+   * updates on clustered notes are preserved.
+   */
+  async undoJob(
+    userId: string,
+    boardId: string,
+    jobId: string,
+    input: UndoAiJobRequest,
+    headerIdempotencyKey?: string,
+  ): Promise<UndoAiJobResponse> {
+    const { context, decision } = await this.authz.requireBoardPermission(
+      userId,
+      boardId,
+      "ai.apply",
+    );
+
+    if (context.board.archivedAt !== null) {
+      throw new ConflictError(
+        "Archived boards are read-only. Restore the board before undoing AI changes.",
+        "BOARD_ARCHIVED",
+      );
+    }
+
+    const revertIdempotencyKey =
+      headerIdempotencyKey?.trim() || input.idempotencyKey?.trim() || undefined;
+
+    const committed = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "ai_jobs" WHERE "id" = ${jobId} AND "boardId" = ${boardId} FOR UPDATE
+      `;
+      if (locked.length === 0) {
+        throw new NotFoundError("AI job not found", "AI_JOB_NOT_FOUND");
+      }
+
+      const jobRow = await tx.aiJob.findUniqueOrThrow({
+        where: { id: jobId },
+        select: AI_JOB_SELECT,
+      });
+
+      // Idempotent undo: repeating undo on an already-reverted job returns cleanly.
+      if (jobRow.decision === "REVERTED") {
+        const docVersion =
+          (await tx.boardDocument.findUnique({ where: { boardId }, select: { version: true } }))
+            ?.version ?? jobRow.revertedVersion ?? jobRow.appliedVersion ?? jobRow.baseBoardVersion;
+        return {
+          job: jobRow,
+          update: null as Uint8Array | null,
+          documentVersion: docVersion,
+          deletedObjectIds: [] as string[],
+          restoredObjectIds: [] as string[],
+          deletedCommentIds: [] as string[],
+          skippedObjectIds: [] as string[],
+          replayed: true,
+        };
+      }
+
+      if (jobRow.status !== "COMPLETED" || jobRow.decision !== "APPLIED") {
+        throw new ConflictError(
+          "Only applied AI proposals can be undone.",
+          "AI_JOB_NOT_APPLIED",
+        );
+      }
+
+      const parsedUndo = jobRow.appliedUndoData
+        ? AiJobUndoDataSchema.safeParse(jobRow.appliedUndoData)
+        : null;
+      if (!parsedUndo?.success) {
+        throw new ConflictError(
+          "This AI job was applied before undo history tracking was enabled. Use the History panel to restore an earlier board version instead.",
+          "AI_JOB_NOT_REVERTABLE",
+        );
+      }
+
+      const undoData = parsedUndo.data;
+
+      if (
+        undoData.createdObjectIds.length > 0 &&
+        !decision.effectivePermissions.has("object.delete")
+      ) {
+        throw new ForbiddenError(
+          "Missing required board permission: object.delete",
+          "MISSING_PERMISSION",
+        );
+      }
+      if (
+        undoData.previousObjects.length > 0 &&
+        !decision.effectivePermissions.has("object.update")
+      ) {
+        throw new ForbiddenError(
+          "Missing required board permission: object.update",
+          "MISSING_PERMISSION",
+        );
+      }
+      if (
+        undoData.createdCommentIds.length > 0 &&
+        !decision.effectivePermissions.has("comment.delete")
+      ) {
+        throw new ForbiddenError(
+          "Missing required board permission: comment.delete",
+          "MISSING_PERMISSION",
+        );
+      }
+
+      // Lock board_documents before loading/appending to keep versions strictly monotonic.
+      await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "board_documents" WHERE "boardId" = ${boardId} FOR UPDATE
+      `;
+      const currentState = await this.persistence.loadState(boardId, tx);
+
+      const doc = hydrateBoardDoc(currentState.snapshot, currentState.updates);
+      let reverted: {
+        update: Uint8Array;
+        deletedObjectIds: string[];
+        restoredObjectIds: string[];
+        skippedObjectIds: string[];
+      } = {
+        update: new Uint8Array(0),
+        deletedObjectIds: [],
+        restoredObjectIds: [],
+        skippedObjectIds: [],
+      };
+      try {
+        if (undoData.createdObjectIds.length > 0 || undoData.previousObjects.length > 0) {
+          reverted = revertAiResultInDoc(doc, undoData, {
+            revertedById: userId,
+            jobId,
+          });
+        }
+      } finally {
+        doc.destroy();
+      }
+
+      let nextVersion = currentState.version;
+      if (reverted.update.byteLength > 0) {
+        const appended = await this.persistence.appendUpdate(
+          boardId,
+          {
+            update: reverted.update,
+            origin: "ai-worker",
+            actorId: userId,
+          },
+          tx,
+        );
+        nextVersion = appended.version;
+
+        await tx.board.update({
+          where: { id: boardId },
+          data: { updatedAt: new Date() },
+        });
+      }
+
+      const deletedCommentIds: string[] = [];
+      if (undoData.createdCommentIds.length > 0) {
+        const existingComments = await tx.comment.findMany({
+          where: { id: { in: undoData.createdCommentIds }, boardId },
+          select: { id: true },
+        });
+        const idsToDelete = existingComments.map((c) => c.id);
+        if (idsToDelete.length > 0) {
+          await tx.comment.deleteMany({
+            where: { id: { in: idsToDelete }, boardId },
+          });
+          deletedCommentIds.push(...idsToDelete);
+        }
+      }
+
+      const updatedJob = await tx.aiJob.update({
+        where: { id: jobId },
+        data: {
+          decision: "REVERTED",
+          revertedAt: new Date(),
+          revertedById: userId,
+          revertedVersion: nextVersion,
+          revertReason: input.reason ?? null,
+          revertIdempotencyKey: revertIdempotencyKey ?? null,
+        },
+        select: AI_JOB_SELECT,
+      });
+
+      await this.activityService.record(
+        {
+          workspaceId: context.board.workspaceId,
+          boardId,
+          actorId: userId,
+          type: "AI_JOB_REVERTED",
+          entityType: "ai_job",
+          entityId: jobId,
+          metadata: {
+            jobType: updatedJob.type,
+            revertedVersion: nextVersion,
+            deletedCount: reverted.deletedObjectIds.length,
+            restoredCount: reverted.restoredObjectIds.length,
+            skippedCount: reverted.skippedObjectIds.length,
+            deletedCommentCount: deletedCommentIds.length,
+          },
+        },
+        tx,
+      );
+
+      return {
+        job: updatedJob,
+        update: reverted.update.byteLength > 0 ? reverted.update : null,
+        documentVersion: nextVersion,
+        deletedObjectIds: reverted.deletedObjectIds,
+        restoredObjectIds: reverted.restoredObjectIds,
+        deletedCommentIds,
+        skippedObjectIds: reverted.skippedObjectIds,
+        replayed: false,
+      };
+    });
+
+    if (committed.update && committed.update.byteLength > 0 && this.changeNotifier) {
+      await this.changeNotifier.onIncrementalUpdate(
+        boardId,
+        committed.update,
+        committed.documentVersion,
+        "ai-worker",
+      );
+    }
+    if (committed.deletedCommentIds.length > 0 && this.commentChangeNotifier) {
+      try {
+        await this.commentChangeNotifier.onCommentsChanged(boardId, {
+          action: "deleted",
+          ...(committed.deletedCommentIds[0]
+            ? { commentId: committed.deletedCommentIds[0] }
+            : {}),
+        });
+      } catch {
+        // Realtime fan-out failures must not fail an already-committed AI undo.
+      }
+    }
+    if (!committed.replayed && this.aiJobChangeNotifier) {
+      try {
+        await this.aiJobChangeNotifier.onAiJobsChanged(boardId, {
+          action: "reverted",
+          jobId,
+        });
+      } catch {
+        // Realtime fan-out failures must not fail an already-committed AI undo.
+      }
+    }
+
+    return {
+      job: toAiJobSummary(committed.job, committed.documentVersion),
+      documentVersion: committed.documentVersion,
+      deletedObjectIds: committed.deletedObjectIds,
+      restoredObjectIds: committed.restoredObjectIds,
+      deletedCommentIds: committed.deletedCommentIds,
+      skippedObjectIds: committed.skippedObjectIds,
+      replayed: committed.replayed,
+    };
   }
 }

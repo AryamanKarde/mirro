@@ -6,6 +6,8 @@ import type {
   ApplyAiJobRequestInput,
   ApplyAiJobResponse,
   ApplyTemplateRequest,
+  UndoAiJobRequestInput,
+  UndoAiJobResponse,
   AuthResponse,
   BoardCollaboratorSummary,
   BoardDocumentResponse,
@@ -938,6 +940,26 @@ export class MirroApiClient {
       {
         method: "POST",
         body: JSON.stringify(reason ? { reason } : {}),
+      },
+    );
+  }
+
+  async undoAiJob(
+    boardId: string,
+    jobId: string,
+    input: UndoAiJobRequestInput = {},
+    idempotencyKey?: string,
+  ): Promise<UndoAiJobResponse> {
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) {
+      headers["Idempotency-Key"] = idempotencyKey;
+    }
+    return this.request(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}/undo`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(input),
       },
     );
   }

@@ -470,9 +470,17 @@ function BoardSessionView({
   const [editingObjectId, setEditingObjectId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(bootstrap.initialToast);
 
-  const showToast = useCallback((tone: ToastTone, text: string) => {
-    setToast({ id: nextToastIdRef.current++, tone, text });
-  }, []);
+  const showToast = useCallback(
+    (tone: ToastTone, text: string, action?: ToastMessage["action"]) => {
+      setToast({
+        id: nextToastIdRef.current++,
+        tone,
+        text,
+        ...(action ? { action } : {}),
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     if (shareBootstrapError) {
@@ -492,14 +500,34 @@ function BoardSessionView({
   const aiJobs = useAiJobs({
     boardId: activeServerBoardId,
     apiClient: DEFAULT_API_CLIENT,
-    isOpen: isAiPanelOpen,
+    isOpen: isAiPanelOpen || isHistoryOpen,
     onNotify: showToast,
     onJobApplied: (response) => {
       if ((response.createdCommentIds?.length ?? 0) > 0) {
         void refreshCommentsRef.current();
       }
     },
+    onJobUndone: (response) => {
+      if (response.deletedCommentIds.length > 0) {
+        void refreshCommentsRef.current();
+      }
+    },
   });
+
+  const refreshAiJobsRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    refreshAiJobsRef.current = aiJobs.refreshJobs;
+  }, [aiJobs.refreshJobs]);
+
+  const undoableAiJobIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const job of aiJobs.jobs) {
+      if (job.decision === "APPLIED" && job.canUndo) {
+        ids.add(job.id);
+      }
+    }
+    return ids;
+  }, [aiJobs.jobs]);
 
   const handleToggleAiPanel = useCallback(() => {
     setIsAiPanelOpen((open) => {
@@ -571,6 +599,10 @@ function BoardSessionView({
     refreshCommentsSilentRef.current();
   }, []);
 
+  const handleAiJobsChanged = useCallback(() => {
+    void refreshAiJobsRef.current();
+  }, []);
+
   const handleNotificationCreated = useCallback(() => {
     refreshNotificationsSilentRef.current();
   }, []);
@@ -578,6 +610,7 @@ function BoardSessionView({
   const handleRealtimeReconnected = useCallback(() => {
     refreshCommentsSilentRef.current();
     refreshNotificationsSilentRef.current();
+    void refreshAiJobsRef.current();
   }, []);
 
   const collaboration = useBoardCollaboration({
@@ -588,6 +621,7 @@ function BoardSessionView({
     selectedObjectIds,
     onVersionRestored: handleVersionRestored,
     onCommentsChanged: handleCommentsChanged,
+    onAiJobsChanged: handleAiJobsChanged,
     onNotificationCreated: handleNotificationCreated,
     onReconnected: handleRealtimeReconnected,
   });
@@ -1918,10 +1952,13 @@ function BoardSessionView({
           boardId={activeServerBoardId}
           apiClient={DEFAULT_API_CLIENT}
           canRestore={boardCapabilities.canRestoreVersion}
+          canUndoAi={boardCapabilities.canApplyAi}
+          undoableAiJobIds={undoableAiJobIds}
           undoLabel={historyState.undoLabel}
           redoLabel={historyState.redoLabel}
           onUndo={handleUndo}
           onRedo={handleRedo}
+          onUndoAiJob={aiJobs.undoJob}
           onVersionRestored={() => history.clear()}
           onClose={() => setIsHistoryOpen(false)}
           onNotify={showToast}

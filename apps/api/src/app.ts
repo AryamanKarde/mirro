@@ -29,7 +29,7 @@ import { createShareLinkRouter } from "./routes/share-link.routes.js";
 import { createTemplateRouter } from "./routes/template.routes.js";
 import { createWorkspaceRouter } from "./routes/workspace.routes.js";
 import { ActivityService } from "./services/activity.service.js";
-import { AiJobService } from "./services/ai-job.service.js";
+import { AiJobService, type BoardAiJobChangeNotifier } from "./services/ai-job.service.js";
 import { createAiJobQueue, type AiJobQueue } from "./services/ai-queue.js";
 import { AuthService } from "./services/auth.service.js";
 import { AuthorizationService } from "./services/authorization.service.js";
@@ -62,6 +62,7 @@ export interface CreateAppDeps {
   boardDocumentPersistence?: BoardDocumentPersistence;
   documentChangeNotifier?: BoardDocumentChangeNotifier;
   commentChangeNotifier?: BoardCommentChangeNotifier;
+  aiJobChangeNotifier?: BoardAiJobChangeNotifier;
   notificationNotifier?: UserNotificationNotifier;
   aiQueue?: AiJobQueue;
   wsTicketService?: WsTicketService;
@@ -155,6 +156,7 @@ export function createApp(deps: CreateAppDeps): Express {
     config,
     ...(deps.documentChangeNotifier ? { changeNotifier: deps.documentChangeNotifier } : {}),
     ...(deps.commentChangeNotifier ? { commentChangeNotifier: deps.commentChangeNotifier } : {}),
+    ...(deps.aiJobChangeNotifier ? { aiJobChangeNotifier: deps.aiJobChangeNotifier } : {}),
   });
 
   const logger = deps.logger ?? createLogger({ level: config.logLevel, service: "api" });

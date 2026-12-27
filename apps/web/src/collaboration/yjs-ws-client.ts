@@ -2,6 +2,7 @@ import { TRANSACTION_ORIGINS, type YjsBoardStore } from "@mirro/crdt";
 import {
   REALTIME_WS_PATH,
   WS_MESSAGE_TYPE,
+  type AiJobRealtimeAction,
   type AwarenessCursor,
   type CollaboratorPresenceUser,
   type CollaboratorState,
@@ -39,9 +40,16 @@ export interface CommentsChangedEvent {
   readonly parentId?: string | null;
 }
 
+export interface AiJobsChangedEvent {
+  readonly boardId: string;
+  readonly action: AiJobRealtimeAction;
+  readonly jobId: string;
+}
+
 export interface YjsWsClientCallbacks {
   readonly onVersionRestored?: (version: number, restoredFromVersion?: number) => void;
   readonly onCommentsChanged?: (event: CommentsChangedEvent) => void;
+  readonly onAiJobsChanged?: (event: AiJobsChangedEvent) => void;
   readonly onNotificationCreated?: () => void;
   readonly onReconnected?: () => void;
 }
@@ -159,6 +167,7 @@ export class YjsWsClient {
   private readonly cursorThrottleMs: number;
   private onVersionRestored: YjsWsClientOptions["onVersionRestored"];
   private onCommentsChanged: YjsWsClientOptions["onCommentsChanged"];
+  private onAiJobsChanged: YjsWsClientOptions["onAiJobsChanged"];
   private onNotificationCreated: YjsWsClientOptions["onNotificationCreated"];
   private onReconnected: YjsWsClientOptions["onReconnected"];
   private readonly listeners = new Set<CollaborationListener>();
@@ -263,6 +272,7 @@ export class YjsWsClient {
     this.cursorThrottleMs = options.cursorThrottleMs ?? CURSOR_THROTTLE_MS;
     this.onVersionRestored = options.onVersionRestored;
     this.onCommentsChanged = options.onCommentsChanged;
+    this.onAiJobsChanged = options.onAiJobsChanged;
     this.onNotificationCreated = options.onNotificationCreated;
     this.onReconnected = options.onReconnected;
 
@@ -428,6 +438,7 @@ export class YjsWsClient {
   setCallbacks(callbacks: YjsWsClientCallbacks): void {
     this.onVersionRestored = callbacks.onVersionRestored;
     this.onCommentsChanged = callbacks.onCommentsChanged;
+    this.onAiJobsChanged = callbacks.onAiJobsChanged;
     this.onNotificationCreated = callbacks.onNotificationCreated;
     this.onReconnected = callbacks.onReconnected;
   }
@@ -647,6 +658,13 @@ export class YjsWsClient {
           action: message.action,
           ...(message.commentId !== undefined ? { commentId: message.commentId } : {}),
           ...(message.parentId !== undefined ? { parentId: message.parentId } : {}),
+        });
+        break;
+      case "ai_jobs_changed":
+        this.onAiJobsChanged?.({
+          boardId: message.boardId,
+          action: message.action,
+          jobId: message.jobId,
         });
         break;
       case "notification_created":

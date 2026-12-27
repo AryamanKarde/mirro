@@ -4,6 +4,7 @@ import {
   type AiJobType,
   type ApplyAiJobResponse,
   type CritiqueApplyMode,
+  type UndoAiJobResponse,
 } from "@mirro/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, type MirroApiClient } from "../api/mirro-api-client.js";
@@ -25,12 +26,22 @@ function formatAiError(error: unknown): string {
   return "An unexpected AI error occurred.";
 }
 
+export interface ToastActionRef {
+  readonly label: string;
+  readonly onAction: () => void;
+}
+
 export interface UseAiJobsOptions {
   readonly boardId: string | null;
   readonly apiClient: MirroApiClient;
   readonly isOpen: boolean;
-  readonly onNotify?: (tone: "info" | "success" | "warning" | "error", text: string) => void;
+  readonly onNotify?: (
+    tone: "info" | "success" | "warning" | "error",
+    text: string,
+    action?: ToastActionRef,
+  ) => void;
   readonly onJobApplied?: (response: ApplyAiJobResponse) => void;
+  readonly onJobUndone?: (response: UndoAiJobResponse) => void;
 }
 
 export interface AiJobsController {
@@ -40,6 +51,7 @@ export interface AiJobsController {
   readonly isLoadingList: boolean;
   readonly isSubmitting: boolean;
   readonly isApplying: boolean;
+  readonly isUndoing: boolean;
   readonly error: string | null;
   readonly errorCode: string | null;
   readonly refreshJobs: () => Promise<void>;
@@ -56,6 +68,7 @@ export interface AiJobsController {
     selectedItemIds?: readonly string[],
     applyMode?: CritiqueApplyMode,
   ) => Promise<boolean>;
+  readonly undoJob: (jobId: string, reason?: string) => Promise<boolean>;
   readonly rejectJob: (jobId: string, reason?: string) => Promise<void>;
   readonly rerunJob: (job: AiJobSummary) => Promise<AiJobSummary | null>;
 }
@@ -70,12 +83,14 @@ export function useAiJobs({
   isOpen,
   onNotify,
   onJobApplied,
+  onJobUndone,
 }: UseAiJobsOptions): AiJobsController {
   const [jobs, setJobs] = useState<AiJobSummary[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [isLoadingList, setIsLoadingList] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
+  const [isUndoing, setIsUndoing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
@@ -252,6 +267,53 @@ export function useAiJobs({
     [apiClient, boardId, onNotify, upsertJob],
   );
 
+  const undoJob = useCallback(
+    async (jobId: string, reason?: string): Promise<boolean> => {
+      if (!boardId) return false;
+      setIsUndoing(true);
+      setError(null);
+      setErrorCode(null);
+      try {
+        const idempotencyKey = generateIdempotencyKey();
+        const response = await apiClient.undoAiJob(
+          boardId,
+          jobId,
+          {
+            idempotencyKey,
+            ...(reason ? { reason } : {}),
+          },
+          idempotencyKey,
+        );
+        upsertJob(response.job);
+        onJobUndone?.(response);
+        if (response.replayed) {
+          onNotify?.("info", "AI changes were already undone.");
+        } else if (response.skippedObjectIds.length > 0) {
+          onNotify?.(
+            "success",
+            `AI changes undone (${response.skippedObjectIds.length} already-deleted item(s) skipped).`,
+          );
+        } else {
+          onNotify?.("success", "AI changes undone and synced live.");
+        }
+        return true;
+      } catch (err) {
+        const msg = formatAiError(err);
+        const code = err instanceof ApiClientError ? err.code : null;
+        setError(msg);
+        setErrorCode(code);
+        if (code === "AI_JOB_NOT_REVERTABLE" || code === "AI_JOB_NOT_APPLIED") {
+          void refreshJobs();
+        }
+        onNotify?.("warning", msg);
+        return false;
+      } finally {
+        setIsUndoing(false);
+      }
+    },
+    [apiClient, boardId, onJobUndone, onNotify, refreshJobs, upsertJob],
+  );
+
   const applyJob = useCallback(
     async (
       jobId: string,
@@ -278,18 +340,26 @@ export function useAiJobs({
         );
         upsertJob(response.job);
         onJobApplied?.(response);
+        const undoAction: ToastActionRef | undefined = response.job.canUndo
+          ? { label: "Undo", onAction: () => void undoJob(response.job.id) }
+          : undefined;
         const commentCount = response.createdCommentIds?.length ?? 0;
         if (response.replayed) {
-          onNotify?.("success", "AI proposal was already applied.");
+          onNotify?.("success", "AI proposal was already applied.", undoAction);
         } else if (commentCount > 0 && response.createdObjectIds.length > 0) {
           onNotify?.(
             "success",
             `Posted ${commentCount} critique comment(s) and updated the board.`,
+            undoAction,
           );
         } else if (commentCount > 0) {
-          onNotify?.("success", `Posted ${commentCount} critique comment(s) on the board.`);
+          onNotify?.(
+            "success",
+            `Posted ${commentCount} critique comment(s) on the board.`,
+            undoAction,
+          );
         } else {
-          onNotify?.("success", "AI changes applied to the board and synced live.");
+          onNotify?.("success", "AI changes applied to the board and synced live.", undoAction);
         }
         return true;
       } catch (err) {
@@ -306,7 +376,7 @@ export function useAiJobs({
         setIsApplying(false);
       }
     },
-    [apiClient, boardId, onJobApplied, onNotify, refreshJobs, upsertJob],
+    [apiClient, boardId, onJobApplied, onNotify, refreshJobs, undoJob, upsertJob],
   );
 
   const rejectJob = useCallback(
@@ -350,6 +420,7 @@ export function useAiJobs({
     isLoadingList,
     isSubmitting,
     isApplying,
+    isUndoing,
     error,
     errorCode,
     refreshJobs,
@@ -358,6 +429,7 @@ export function useAiJobs({
     createJob,
     cancelJob,
     applyJob,
+    undoJob,
     rejectJob,
     rerunJob,
   };

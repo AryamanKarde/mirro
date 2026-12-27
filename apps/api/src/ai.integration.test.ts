@@ -599,5 +599,85 @@ describe("Mirro AI jobs API + Worker + CRDT + Realtime integration", () => {
     } finally {
       hydrated.destroy();
     }
+
+    // Collaborative undo: re-grant EDITOR to `editor`, verify viewer/commenter cannot undo
+    await request(server.app)
+      .patch(`/api/boards/${boardId}/grants/${regrantId}/roles`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .send({ roleCodes: ["VIEWER"] })
+      .expect(200);
+    await request(server.app)
+      .post(`/api/boards/${boardId}/ai/jobs/${clusterJobId}/undo`)
+      .set("Authorization", `Bearer ${editor.token}`)
+      .send({})
+      .expect(403);
+
+    await request(server.app)
+      .patch(`/api/boards/${boardId}/grants/${regrantId}/roles`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .send({ roleCodes: ["EDITOR"] })
+      .expect(200);
+
+    // Concurrent edit on a clustered sticky note BEFORE undoing the cluster job
+    await request(server.app)
+      .patch(`/api/boards/${boardId}/objects/${noteIds[0]}`)
+      .set("Authorization", `Bearer ${editor.token}`)
+      .send({ text: "Updated after AI cluster" })
+      .expect(200);
+
+    // Editor (different user than owner who requested & applied) undoes the cluster job
+    const undoCluster1 = await request(server.app)
+      .post(`/api/boards/${boardId}/ai/jobs/${clusterJobId}/undo`)
+      .set("Authorization", `Bearer ${editor.token}`)
+      .send({})
+      .expect(200);
+    expect(undoCluster1.body.replayed).toBe(false);
+    expect(undoCluster1.body.job.decision).toBe("REVERTED");
+    expect(undoCluster1.body.job.canUndo).toBe(false);
+    expect(undoCluster1.body.deletedObjectIds).toEqual(apply1.body.createdObjectIds);
+    expect(undoCluster1.body.restoredObjectIds.sort()).toEqual([...noteIds].sort());
+
+    const afterClusterUndo = await request(server.app)
+      .get(`/api/boards/${boardId}/objects`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .expect(200);
+    const restoredNote = afterClusterUndo.body.objects.find(
+      (o: { id: string }) => o.id === noteIds[0],
+    );
+    expect(restoredNote).toBeDefined();
+    expect(restoredNote.text).toBe("Updated after AI cluster");
+    expect(
+      afterClusterUndo.body.objects.some(
+        (o: { id: string }) => o.id === apply1.body.createdObjectIds[0],
+      ),
+    ).toBe(false);
+
+    // Idempotent undo
+    const undoCluster2 = await request(server.app)
+      .post(`/api/boards/${boardId}/ai/jobs/${clusterJobId}/undo`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .send({})
+      .expect(200);
+    expect(undoCluster2.body.replayed).toBe(true);
+
+    // Undoing DESIGN_CRITIQUE removes both critique cards AND relational comments
+    const undoCritique = await request(server.app)
+      .post(`/api/boards/${boardId}/ai/jobs/${critiqueJobId}/undo`)
+      .set("Authorization", `Bearer ${editor.token}`)
+      .send({})
+      .expect(200);
+    expect(undoCritique.body.replayed).toBe(false);
+    expect(undoCritique.body.deletedCommentIds).toEqual(critiqueApply1.body.createdCommentIds);
+    expect(undoCritique.body.deletedObjectIds).toEqual(critiqueApply1.body.createdObjectIds);
+
+    const commentsAfterUndo = await request(server.app)
+      .get(`/api/boards/${boardId}/comments`)
+      .set("Authorization", `Bearer ${owner.token}`)
+      .expect(200);
+    expect(
+      commentsAfterUndo.body.comments.some(
+        (c: { id: string }) => c.id === critiqueApply1.body.createdCommentIds[0],
+      ),
+    ).toBe(false);
   }, 30_000);
 });

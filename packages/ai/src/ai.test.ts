@@ -19,6 +19,7 @@ import {
   classifyOpenAiError,
   createOpenAiClient,
   executeAiJob,
+  revertAiResultInDoc,
   sanitizeUntrustedText,
   validateAndNormalizeAiResult,
   type AiCompletionProvider,
@@ -391,6 +392,99 @@ describe("@mirro/ai CRDT proposal application", () => {
     expect(history.getState().canUndo).toBe(false);
 
     history.dispose();
+    store.dispose();
+  });
+
+  it("reverts clustered notes and diagrams while preserving concurrent text edits and skipping deleted items", () => {
+    const store = createYjsBoardStore({
+      initialObjects: [
+        makeSticky("n1", "Original A", 15, 0),
+        { ...makeSticky("n2", "Original B", 250, 1), parentId: "existing-frame" },
+      ],
+    });
+    const doc = store.getDoc();
+
+    const clusterOutcome = applyAiResultToDoc(
+      doc,
+      {
+        type: "CLUSTER_NOTES",
+        clusters: [
+          {
+            id: "c1",
+            label: "Cluster A",
+            summary: "Grouped",
+            colorHex: "#6366f1",
+            noteIds: ["n1", "n2"],
+          },
+        ],
+        unclusteredNoteIds: [],
+      },
+      { appliedById: "user-1", jobId: "job-cluster-undo" },
+    );
+
+    expect(clusterOutcome.previousObjects).toHaveLength(2);
+    expect(clusterOutcome.previousObjects.find((p) => p.id === "n1")?.parentId).toBeNull();
+    expect(clusterOutcome.previousObjects.find((p) => p.id === "n2")?.parentId).toBe(
+      "existing-frame",
+    );
+
+    // Concurrent edit by another user after AI applied: update n1 text & delete AI frame.
+    store.updateObject("n1", { text: "Edited after clustering" });
+    store.deleteObject(clusterOutcome.createdObjectIds[0]!);
+
+    const revertOutcome = revertAiResultInDoc(
+      doc,
+      {
+        createdObjectIds: clusterOutcome.createdObjectIds,
+        previousObjects: clusterOutcome.previousObjects,
+      },
+      { revertedById: "user-2", jobId: "job-cluster-undo" },
+    );
+
+    expect(revertOutcome.deletedObjectIds).toEqual([]);
+    expect(revertOutcome.skippedObjectIds).toEqual(clusterOutcome.createdObjectIds);
+    expect(revertOutcome.restoredObjectIds.sort()).toEqual(["n1", "n2"]);
+
+    const restoredN1 = store.getObjectById("n1");
+    const restoredN2 = store.getObjectById("n2");
+    expect(restoredN1?.x).toBe(15);
+    expect(restoredN1?.y).toBe(0);
+    expect(restoredN1?.parentId).toBeUndefined();
+    expect(restoredN1 && restoredN1.type === "sticky_note" ? restoredN1.text : null).toBe(
+      "Edited after clustering",
+    );
+    expect(restoredN2?.x).toBe(250);
+    expect(restoredN2?.y).toBe(1);
+    expect(restoredN2?.parentId).toBe("existing-frame");
+
+    // Diagram undo deletes all created nodes, frame, and connector.
+    const diagramOutcome = applyAiResultToDoc(
+      doc,
+      {
+        type: "GENERATE_DIAGRAM",
+        title: "Undo Flow",
+        direction: "LR",
+        nodes: [
+          { key: "a", label: "Start", kind: "start_end", column: 0, row: 0, description: null },
+          { key: "b", label: "End", kind: "service", column: 1, row: 0, description: null },
+        ],
+        edges: [{ fromKey: "a", toKey: "b", label: null, lineStyle: "solid" }],
+      },
+      { appliedById: "user-1", jobId: "job-diag-undo" },
+    );
+    expect(diagramOutcome.previousObjects).toEqual([]);
+
+    const revertDiag = revertAiResultInDoc(
+      doc,
+      {
+        createdObjectIds: diagramOutcome.createdObjectIds,
+        previousObjects: diagramOutcome.previousObjects,
+      },
+      { revertedById: "user-2", jobId: "job-diag-undo" },
+    );
+    expect(revertDiag.deletedObjectIds).toHaveLength(4);
+    expect(listBoardObjectsFromDoc(doc)).toHaveLength(2);
+
     store.dispose();
   });
 });

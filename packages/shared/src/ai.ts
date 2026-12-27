@@ -33,6 +33,7 @@ export const AiJobDecisionSchema = z.enum([
   "PENDING_REVIEW",
   "APPLIED",
   "REJECTED",
+  "REVERTED",
 ]);
 export type AiJobDecision = z.infer<typeof AiJobDecisionSchema>;
 export const AI_JOB_DECISIONS = AiJobDecisionSchema.options;
@@ -416,12 +417,42 @@ export const ApplyAiJobRequestSchema = z
 export type ApplyAiJobRequest = z.infer<typeof ApplyAiJobRequestSchema>;
 export type ApplyAiJobRequestInput = z.input<typeof ApplyAiJobRequestSchema>;
 
+export const AiObjectUndoPatchSchema = z
+  .object({
+    id: z.string().min(1),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    parentId: z.string().min(1).nullable(),
+    updatedAt: z.string(),
+    updatedBy: z.string(),
+  })
+  .strict();
+export type AiObjectUndoPatch = z.infer<typeof AiObjectUndoPatchSchema>;
+
+export const AiJobUndoDataSchema = z
+  .object({
+    createdObjectIds: z.array(z.string().min(1)),
+    previousObjects: z.array(AiObjectUndoPatchSchema),
+    createdCommentIds: z.array(z.string().min(1)),
+  })
+  .strict();
+export type AiJobUndoData = z.infer<typeof AiJobUndoDataSchema>;
+
 export const RejectAiJobRequestSchema = z
   .object({
     reason: z.string().trim().max(AI_INPUT_LIMITS.maxRejectionReasonChars).optional(),
   })
   .strict();
 export type RejectAiJobRequest = z.infer<typeof RejectAiJobRequestSchema>;
+
+export const UndoAiJobRequestSchema = z
+  .object({
+    idempotencyKey: z.string().trim().min(1).max(AI_INPUT_LIMITS.maxIdempotencyKeyChars).optional(),
+    reason: z.string().trim().max(AI_INPUT_LIMITS.maxRejectionReasonChars).optional(),
+  })
+  .strict();
+export type UndoAiJobRequest = z.infer<typeof UndoAiJobRequestSchema>;
+export type UndoAiJobRequestInput = z.input<typeof UndoAiJobRequestSchema>;
 
 export const AiJobListQuerySchema = PaginationQuerySchema.extend({
   status: AiJobStatusSchema.optional(),
@@ -454,6 +485,11 @@ export const AiJobSummarySchema = z.object({
   appliedObjectIds: z.array(z.string()),
   appliedAt: z.string().datetime().nullable(),
   appliedBy: CommentAuthorSummarySchema.nullable(),
+  canUndo: z.boolean().default(false),
+  revertedVersion: z.number().int().positive().nullable().default(null),
+  revertedAt: z.string().datetime().nullable().default(null),
+  revertedBy: CommentAuthorSummarySchema.nullable().default(null),
+  revertReason: z.string().nullable().default(null),
   rejectedAt: z.string().datetime().nullable(),
   rejectedBy: CommentAuthorSummarySchema.nullable(),
   rejectionReason: z.string().nullable(),
@@ -474,3 +510,14 @@ export const ApplyAiJobResponseSchema = z.object({
   replayed: z.boolean(),
 });
 export type ApplyAiJobResponse = z.infer<typeof ApplyAiJobResponseSchema>;
+
+export const UndoAiJobResponseSchema = z.object({
+  job: AiJobSummarySchema,
+  documentVersion: z.number().int().positive(),
+  deletedObjectIds: z.array(z.string()),
+  restoredObjectIds: z.array(z.string()),
+  deletedCommentIds: z.array(z.string()),
+  skippedObjectIds: z.array(z.string()),
+  replayed: z.boolean(),
+});
+export type UndoAiJobResponse = z.infer<typeof UndoAiJobResponseSchema>;

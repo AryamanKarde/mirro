@@ -230,6 +230,7 @@ export const ActivityEventTypeSchema = z.enum([
   "AI_JOB_CANCELLED",
   "AI_JOB_APPLIED",
   "AI_JOB_REJECTED",
+  "AI_JOB_REVERTED",
 ]);
 export type ActivityEventType = z.infer<typeof ActivityEventTypeSchema>;
 

@@ -1,5 +1,6 @@
 import type {
   AccessRevocationEvent,
+  AiJobRealtimeAction,
   BoardObject,
   CollaboratorPresenceUser,
   CommentRealtimeAction,
@@ -108,6 +109,13 @@ export interface CommentsChangedCoordinationEvent {
   readonly parentId?: string | null;
 }
 
+export interface AiJobsChangedCoordinationEvent {
+  readonly type: "ai_jobs_changed";
+  readonly boardId: string;
+  readonly action: AiJobRealtimeAction;
+  readonly jobId: string;
+}
+
 export interface UserNotificationCoordinationEvent {
   readonly type: "notifications_changed";
   readonly userIds: readonly string[];
@@ -117,7 +125,8 @@ export interface UserNotificationCoordinationEvent {
 export type RealtimeBoardEvent =
   | BoardUpdateCoordinationEvent
   | BoardRestoreCoordinationEvent
-  | CommentsChangedCoordinationEvent;
+  | CommentsChangedCoordinationEvent
+  | AiJobsChangedCoordinationEvent;
 
 export interface RealtimeCoordinationAdapter {
   publishBoardEvent(event: RealtimeBoardEvent): Promise<void>;

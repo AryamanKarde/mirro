@@ -55,6 +55,7 @@ function supportsSelectiveItems(result: AiJobResult | null): boolean {
 function formatStatusLabel(job: AiJobSummary): string {
   if (job.status === "COMPLETED") {
     if (job.decision === "APPLIED") return "Applied";
+    if (job.decision === "REVERTED") return "Undone";
     if (job.decision === "REJECTED") return "Dismissed";
     if (job.isStale) return "Stale";
     return "Ready";
@@ -548,10 +549,53 @@ export function AiPanel({
                       )}
 
                       {inspectedJob.decision === "APPLIED" && (
-                        <div className="ai-alert is-success">
-                          Applied to board (v{inspectedJob.appliedVersion})
-                          {inspectedJob.appliedBy ? ` by ${inspectedJob.appliedBy.displayName}` : ""}
-                          .
+                        <div className="ai-alert is-success ai-alert-with-action">
+                          <span>
+                            Applied to board (v{inspectedJob.appliedVersion})
+                            {inspectedJob.appliedBy
+                              ? ` by ${inspectedJob.appliedBy.displayName}`
+                              : ""}
+                            .
+                          </span>
+                          {canApply && (
+                            <button
+                              type="button"
+                              className="ai-btn ai-btn-secondary ai-undo-btn"
+                              disabled={!inspectedJob.canUndo || controller.isUndoing}
+                              title={
+                                inspectedJob.canUndo
+                                  ? "Undo these AI changes for everyone on this board"
+                                  : "Applied before AI undo tracking was enabled. Use History version restore instead."
+                              }
+                              onClick={() => void controller.undoJob(inspectedJob.id)}
+                            >
+                              {controller.isUndoing ? "Undoing…" : "Undo"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {inspectedJob.decision === "REVERTED" && (
+                        <div className="ai-alert is-info ai-alert-with-action">
+                          <span>
+                            AI changes undone
+                            {inspectedJob.revertedVersion
+                              ? ` (v${inspectedJob.revertedVersion})`
+                              : ""}
+                            {inspectedJob.revertedBy
+                              ? ` by ${inspectedJob.revertedBy.displayName}`
+                              : ""}
+                            .
+                          </span>
+                          {canGenerate && (
+                            <button
+                              type="button"
+                              className="ai-btn ai-btn-secondary"
+                              onClick={() => void controller.rerunJob(inspectedJob)}
+                            >
+                              Re-run
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -584,9 +628,10 @@ export function AiPanel({
                 <p className="ai-preview-muted">No AI jobs have been run on this board yet.</p>
               ) : (
                 controller.jobs.map((job) => (
-                  <button
+                  <div
                     key={job.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`ai-history-item ${
                       controller.selectedJob?.id === job.id ? "is-selected" : ""
                     }`}
@@ -594,13 +639,20 @@ export function AiPanel({
                       controller.selectJob(job.id);
                       setTab("assistant");
                     }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        controller.selectJob(job.id);
+                        setTab("assistant");
+                      }
+                    }}
                   >
                     <div className="ai-history-item-top">
                       <strong>{AI_JOB_METADATA[job.type].shortLabel}</strong>
                       <span
                         className={`ai-status-pill is-${job.status.toLowerCase()} ${
                           job.isStale ? "is-stale" : ""
-                        }`}
+                        } ${job.decision === "REVERTED" ? "is-reverted" : ""}`}
                       >
                         {formatStatusLabel(job)}
                       </span>
@@ -609,8 +661,21 @@ export function AiPanel({
                     <div className="ai-history-meta">
                       <span>{job.requestedBy?.displayName ?? "Unknown user"}</span>
                       <span>{formatRelativeTime(job.createdAt)}</span>
+                      {canApply && job.decision === "APPLIED" && job.canUndo && (
+                        <button
+                          type="button"
+                          className="ai-link-btn ai-history-undo-btn"
+                          disabled={controller.isUndoing}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void controller.undoJob(job.id);
+                          }}
+                        >
+                          {controller.isUndoing ? "Undoing…" : "Undo"}
+                        </button>
+                      )}
                     </div>
-                  </button>
+                  </div>
                 ))
               )}
             </div>

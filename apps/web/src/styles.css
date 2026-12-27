@@ -963,6 +963,22 @@ body,
   min-width: 0;
 }
 
+.toast-notice-action {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: currentColor;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.toast-notice-action:hover {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+
 .toast-notice-close {
   flex-shrink: 0;
   display: inline-flex;
@@ -2839,6 +2855,25 @@ body,
   color: #3730a3;
   border: 1px solid #c7d2fe;
 }
+.ai-alert-with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-undo-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.ai-history-undo-btn {
+  margin-left: auto;
+  font-size: 11px;
+}
+.ai-status-pill.is-reverted {
+  background: #e2e8f0;
+  color: #334155;
+}
 .ai-alert-dismiss {
   position: absolute;
   top: 4px;
@@ -3600,6 +3635,11 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.history-undo-ai-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 12px;
 }
 .history-checkpoint-form {
   display: flex;

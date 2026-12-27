@@ -3,6 +3,7 @@ import {
   REALTIME_WS_PATH,
   getCollaboratorColor,
   type AccessRevocationEvent,
+  type AiJobRealtimeAction,
   type BoardObject,
   type CommentRealtimeAction,
 } from "@mirro/shared";
@@ -78,6 +79,14 @@ export interface RealtimeWebSocketServer {
       action: CommentRealtimeAction;
       commentId?: string;
       parentId?: string | null;
+    },
+    publishToPeers?: boolean,
+  ): Promise<void>;
+  notifyAiJobsChanged(
+    boardId: string,
+    event: {
+      action: AiJobRealtimeAction;
+      jobId: string;
     },
     publishToPeers?: boolean,
   ): Promise<void>;
@@ -419,6 +428,11 @@ export function attachRealtimeWebSocketServer(
           ...(event.commentId !== undefined ? { commentId: event.commentId } : {}),
           ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),
         });
+      } else if (event.type === "ai_jobs_changed") {
+        room.broadcastAiJobsChanged({
+          action: event.action,
+          jobId: event.jobId,
+        });
       }
     };
 
@@ -545,6 +559,35 @@ export function attachRealtimeWebSocketServer(
           })
           .catch((err: unknown) => {
             logger.warn("[realtime] Failed to publish comment change event", {
+              boardId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+    },
+
+    async notifyAiJobsChanged(
+      boardId: string,
+      event: {
+        action: AiJobRealtimeAction;
+        jobId: string;
+      },
+      publishToPeers = true,
+    ): Promise<void> {
+      const room = rooms.get(boardId);
+      if (room) {
+        room.broadcastAiJobsChanged(event);
+      }
+      if (publishToPeers && options.coordination) {
+        await options.coordination
+          .publishBoardEvent({
+            type: "ai_jobs_changed",
+            boardId,
+            action: event.action,
+            jobId: event.jobId,
+          })
+          .catch((err: unknown) => {
+            logger.warn("[realtime] Failed to publish AI job change event", {
               boardId,
               error: err instanceof Error ? err.message : String(err),
             });

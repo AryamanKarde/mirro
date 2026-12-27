@@ -4,6 +4,7 @@ import type { MirroApiClient } from "../api/mirro-api-client.js";
 import type { BoardTransientStore } from "../canvas/transient-store.js";
 import {
   YjsWsClient,
+  type AiJobsChangedEvent,
   type CollaborationSnapshot,
   type CommentsChangedEvent,
 } from "./yjs-ws-client.js";
@@ -31,6 +32,7 @@ export interface UseBoardCollaborationOptions {
   readonly selectedObjectIds: readonly string[];
   readonly onVersionRestored?: (version: number, restoredFromVersion?: number) => void;
   readonly onCommentsChanged?: (event: CommentsChangedEvent) => void;
+  readonly onAiJobsChanged?: (event: AiJobsChangedEvent) => void;
   readonly onNotificationCreated?: () => void;
   readonly onReconnected?: () => void;
 }
@@ -52,6 +54,7 @@ export function useBoardCollaboration({
   selectedObjectIds,
   onVersionRestored,
   onCommentsChanged,
+  onAiJobsChanged,
   onNotificationCreated,
   onReconnected,
 }: UseBoardCollaborationOptions): BoardCollaborationHandle {
@@ -70,10 +73,11 @@ export function useBoardCollaboration({
     client?.setCallbacks({
       ...(onVersionRestored ? { onVersionRestored } : {}),
       ...(onCommentsChanged ? { onCommentsChanged } : {}),
+      ...(onAiJobsChanged ? { onAiJobsChanged } : {}),
       ...(onNotificationCreated ? { onNotificationCreated } : {}),
       ...(onReconnected ? { onReconnected } : {}),
     });
-  }, [client, onVersionRestored, onCommentsChanged, onNotificationCreated, onReconnected]);
+  }, [client, onVersionRestored, onCommentsChanged, onAiJobsChanged, onNotificationCreated, onReconnected]);
 
   useEffect(() => {
     if (!client) {

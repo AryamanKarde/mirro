@@ -13,12 +13,15 @@ import {
   TRANSACTION_ORIGINS,
   applyBoardDocMutation,
   createObjects,
+  deleteObjects,
   listBoardObjectsFromDoc,
   moveObjects,
   updateObjects,
 } from "@mirro/crdt";
 import type {
   AiJobResult,
+  AiJobUndoData,
+  AiObjectUndoPatch,
   AiProposedOperationsSummary,
   BoardObject,
   ConnectorObject,
@@ -54,7 +57,21 @@ export interface ApplyAiResultOutput {
   readonly update: Uint8Array;
   readonly createdObjectIds: string[];
   readonly updatedObjectIds: string[];
+  readonly previousObjects: AiObjectUndoPatch[];
   readonly summary: AiProposedOperationsSummary;
+}
+
+export interface RevertAiResultContext {
+  readonly revertedById: string;
+  readonly jobId: string;
+  readonly now?: string;
+}
+
+export interface RevertAiResultOutput {
+  readonly update: Uint8Array;
+  readonly deletedObjectIds: string[];
+  readonly restoredObjectIds: string[];
+  readonly skippedObjectIds: string[];
 }
 
 function makeId(prefix: string): string {
@@ -603,6 +620,28 @@ export function applyAiResultToDoc(
     }
   }
 
+  // Snapshot pre-apply fields for objects modified by this AI operation so any
+  // authorized collaborator can undo without clobbering unrelated concurrent edits.
+  const modifiedIds = new Set<string>([
+    ...moveTargets.map((t) => t.id),
+    ...parentUpdates.map((u) => u.id),
+  ]);
+  const previousObjects: AiObjectUndoPatch[] = [];
+  for (const id of modifiedIds) {
+    const current = existingById.get(id);
+    if (!current) {
+      continue;
+    }
+    previousObjects.push({
+      id: current.id,
+      x: current.x,
+      y: current.y,
+      parentId: current.parentId ?? null,
+      updatedAt: current.updatedAt,
+      updatedBy: current.updatedBy,
+    });
+  }
+
   // Apply all mutations in ONE atomic Yjs transaction through packages/crdt.
   const combined = applyBoardDocMutation(doc, origin, () => {
     if (createdObjects.length > 0) {
@@ -619,7 +658,82 @@ export function applyAiResultToDoc(
   return {
     update: combined,
     createdObjectIds: createdObjects.map((o) => o.id),
-    updatedObjectIds: Array.from(new Set(moveTargets.map((t) => t.id))),
+    updatedObjectIds: Array.from(modifiedIds),
+    previousObjects,
     summary: summarizeProposedOperations(result, existingObjects),
+  };
+}
+
+/**
+ * Reverts a previously applied AI job atomically inside a single Yjs transaction
+ * through `packages/crdt`. Deletes objects created by the job (skipping any that
+ * were already deleted) and restores only AI-modified fields on existing objects
+ * (`x`, `y`, `parentId`, metadata) so concurrent text/style edits are preserved.
+ */
+export function revertAiResultInDoc(
+  doc: Y.Doc,
+  undoData: Pick<AiJobUndoData, "createdObjectIds" | "previousObjects">,
+  context: RevertAiResultContext,
+): RevertAiResultOutput {
+  const now = context.now ?? new Date().toISOString();
+  const origin = {
+    source: TRANSACTION_ORIGINS.AI_WORKER,
+    label: `ai-undo:${context.jobId}`,
+    actorId: context.revertedById,
+  } as const;
+
+  const existingById = new Map(listBoardObjectsFromDoc(doc).map((o) => [o.id, o]));
+  const createdToDelete: string[] = [];
+  const patchesToRestore: { id: string; patch: Record<string, unknown> }[] = [];
+  const skippedObjectIds: string[] = [];
+
+  for (const id of new Set(undoData.createdObjectIds)) {
+    if (existingById.has(id)) {
+      createdToDelete.push(id);
+    } else {
+      skippedObjectIds.push(id);
+    }
+  }
+
+  const createdSet = new Set(undoData.createdObjectIds);
+  for (const prev of undoData.previousObjects) {
+    if (createdSet.has(prev.id)) {
+      continue;
+    }
+    const current = existingById.get(prev.id);
+    if (!current) {
+      skippedObjectIds.push(prev.id);
+      continue;
+    }
+    const patch: Record<string, unknown> = {
+      x: prev.x,
+      y: prev.y,
+      parentId: prev.parentId === null ? undefined : prev.parentId,
+      updatedAt: now,
+      updatedBy: context.revertedById,
+    };
+    if (current.type === "connector") {
+      const dx = prev.x - current.x;
+      const dy = prev.y - current.y;
+      patch["start"] = { x: current.start.x + dx, y: current.start.y + dy };
+      patch["end"] = { x: current.end.x + dx, y: current.end.y + dy };
+    }
+    patchesToRestore.push({ id: prev.id, patch });
+  }
+
+  const update = applyBoardDocMutation(doc, origin, () => {
+    if (createdToDelete.length > 0) {
+      deleteObjects(doc, createdToDelete, origin);
+    }
+    if (patchesToRestore.length > 0) {
+      updateObjects(doc, patchesToRestore, origin);
+    }
+  });
+
+  return {
+    update,
+    deletedObjectIds: createdToDelete,
+    restoredObjectIds: patchesToRestore.map((p) => p.id),
+    skippedObjectIds,
   };
 }

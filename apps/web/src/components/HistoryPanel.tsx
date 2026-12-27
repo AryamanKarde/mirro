@@ -9,10 +9,13 @@ export interface HistoryPanelProps {
   boardId: string | null;
   apiClient: MirroApiClient;
   canRestore?: boolean;
+  canUndoAi?: boolean;
+  undoableAiJobIds?: ReadonlySet<string>;
   undoLabel?: string | null;
   redoLabel?: string | null;
   onUndo?: () => void;
   onRedo?: () => void;
+  onUndoAiJob?: (jobId: string) => Promise<boolean>;
   onVersionRestored?: () => void;
   onClose: () => void;
   onNotify: (tone: "info" | "success" | "warning" | "error", text: string) => void;
@@ -48,6 +51,7 @@ const ACTIVITY_LABELS: Partial<Record<ActivityEventType, string>> = {
   AI_JOB_CANCELLED: "AI job cancelled",
   AI_JOB_APPLIED: "AI changes applied",
   AI_JOB_REJECTED: "AI proposal rejected",
+  AI_JOB_REVERTED: "AI changes undone",
 };
 
 function matchesCategory(type: ActivityEventType, category: ActivityCategory): boolean {
@@ -77,10 +81,13 @@ export function HistoryPanel({
   boardId,
   apiClient,
   canRestore = false,
+  canUndoAi = false,
+  undoableAiJobIds,
   undoLabel,
   redoLabel,
   onUndo,
   onRedo,
+  onUndoAiJob,
   onVersionRestored,
   onClose,
   onNotify,
@@ -287,18 +294,55 @@ export function HistoryPanel({
                   <p className="side-drawer-muted">No recorded changes match this filter.</p>
                 ) : (
                   <ul className="history-list">
-                    {filteredEvents.map((event) => (
-                      <li key={event.id} className="history-item">
-                        <div className="history-item-title">
-                          {ACTIVITY_LABELS[event.type] ?? event.type}
-                        </div>
-                        <div className="history-item-meta">
-                          <span>{event.actor?.displayName ?? "System"}</span>
-                          <span>·</span>
-                          <span>{formatTimestamp(event.createdAt)}</span>
-                        </div>
-                      </li>
-                    ))}
+                    {filteredEvents.map((event) => {
+                      const canUndoEvent =
+                        canUndoAi &&
+                        onUndoAiJob &&
+                        event.type === "AI_JOB_APPLIED" &&
+                        typeof event.entityId === "string" &&
+                        (undoableAiJobIds ? undoableAiJobIds.has(event.entityId) : false);
+                      return (
+                        <li key={event.id} className="history-item">
+                          <div className="history-version-row">
+                            <div>
+                              <div className="history-item-title">
+                                {ACTIVITY_LABELS[event.type] ?? event.type}
+                              </div>
+                              <div className="history-item-meta">
+                                <span>{event.actor?.displayName ?? "System"}</span>
+                                <span>·</span>
+                                <span>{formatTimestamp(event.createdAt)}</span>
+                              </div>
+                            </div>
+                            {canUndoEvent && event.entityId && (
+                              <button
+                                type="button"
+                                className="server-btn-secondary history-undo-ai-btn"
+                                disabled={saving}
+                                onClick={() => {
+                                  const targetJobId = event.entityId;
+                                  if (!targetJobId) return;
+                                  setSaving(true);
+                                  setError(null);
+                                  void onUndoAiJob(targetJobId)
+                                    .then((ok) => {
+                                      if (ok) {
+                                        return loadData();
+                                      }
+                                      return undefined;
+                                    })
+                                    .finally(() => {
+                                      setSaving(false);
+                                    });
+                                }}
+                              >
+                                Undo
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
 

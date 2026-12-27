@@ -8,6 +8,7 @@ import {
 import {
   WS_MESSAGE_TYPE,
   type AccessRevocationEvent,
+  type AiJobRealtimeAction,
   type BoardObject,
   type CollaboratorPresenceUser,
   type CommentRealtimeAction,
@@ -782,6 +783,26 @@ export class BoardRoom {
       action: event.action,
       ...(event.commentId !== undefined ? { commentId: event.commentId } : {}),
       ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),
+    });
+    for (const conn of this.connections) {
+      sendBinary(conn.ws, payload);
+    }
+  }
+
+  /**
+   * Broadcasts a lightweight AI-job invalidation event to all active sockets in
+   * the room so every collaborator's AI panel/history updates immediately when
+   * an AI proposal is applied or undone.
+   */
+  broadcastAiJobsChanged(event: { action: AiJobRealtimeAction; jobId: string }): void {
+    if (this.destroyed || this.connections.size === 0) {
+      return;
+    }
+    const payload = encodeMetaMessage({
+      type: "ai_jobs_changed",
+      boardId: this.boardId,
+      action: event.action,
+      jobId: event.jobId,
     });
     for (const conn of this.connections) {
       sendBinary(conn.ws, payload);

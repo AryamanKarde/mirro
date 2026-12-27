@@ -94,6 +94,9 @@ export const CommentRealtimeActionSchema = z.enum([
 ]);
 export type CommentRealtimeAction = z.infer<typeof CommentRealtimeActionSchema>;
 
+export const AiJobRealtimeActionSchema = z.enum(["applied", "reverted"]);
+export type AiJobRealtimeAction = z.infer<typeof AiJobRealtimeActionSchema>;
+
 export const RealtimeMetaMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("connection_ready"),
@@ -127,6 +130,12 @@ export const RealtimeMetaMessageSchema = z.discriminatedUnion("type", [
     action: CommentRealtimeActionSchema,
     commentId: z.string().min(1).optional(),
     parentId: z.string().min(1).nullable().optional(),
+  }),
+  z.object({
+    type: z.literal("ai_jobs_changed"),
+    boardId: z.string().min(1),
+    action: AiJobRealtimeActionSchema,
+    jobId: z.string().min(1),
   }),
   z.object({
     type: z.literal("notification_created"),

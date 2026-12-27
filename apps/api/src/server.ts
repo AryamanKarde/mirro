@@ -23,6 +23,7 @@ import {
   type BoardDocumentPersistence,
 } from "./services/board-document.persistence.js";
 import type { BoardDocumentChangeNotifier } from "./services/board-document.service.js";
+import type { BoardAiJobChangeNotifier } from "./services/ai-job.service.js";
 import type { BoardCommentChangeNotifier } from "./services/comment.service.js";
 import type { UserNotificationNotifier } from "./services/notification.service.js";
 import { WsTicketService } from "./services/ws-ticket.service.js";
@@ -101,6 +102,14 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     },
   };
 
+  const aiJobChangeNotifier: BoardAiJobChangeNotifier = {
+    async onAiJobsChanged(boardId, event) {
+      if (realtimeRef) {
+        await realtimeRef.notifyAiJobsChanged(boardId, event);
+      }
+    },
+  };
+
   const notificationNotifier: UserNotificationNotifier = {
     async notifyUsers(userIds) {
       if (realtimeRef) {
@@ -131,6 +140,7 @@ export async function createMirroServer(options: CreateMirroServerOptions): Prom
     boardDocumentPersistence: persistence,
     documentChangeNotifier,
     commentChangeNotifier,
+    aiJobChangeNotifier,
     notificationNotifier,
     aiQueue,
     logger: createLogger({ level: config.logLevel, service: "api" }),
